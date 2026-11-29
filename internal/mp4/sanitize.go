@@ -41,9 +41,12 @@ func rebuildSeq(buf []byte, fn func(b box) ([]byte, bool)) []byte {
 	return out
 }
 
-// StripFragmentProtection removes senc/saiz/saio from every traf, so a
-// fragment whose samples are already decrypted is no longer marked as
-// encrypted.
+// StripFragmentProtection removes the encryption metadata from every moof, so
+// a fragment whose samples are already decrypted is no longer marked as
+// encrypted: senc/saiz/saio and the 'seig' sample group (sbgp/sgpd) from each
+// traf, and any pssh in the moof itself. Leaving the last two made a browser
+// player (Shaka over MSE) refuse the first segment as encrypted content with
+// no DRM configured, although the init declared clear tracks.
 //
 // Removing those boxes makes the moof smaller, which moves the mdat after it
 // to an earlier position. A trun's data_offset is measured from the start of
@@ -60,6 +63,9 @@ func StripFragmentProtection(frag []byte) []byte {
 			return nil, false // nothing to strip; keep the moof byte for byte
 		}
 		return emitBox("moof", rebuildSeq(b.payload, func(c box) ([]byte, bool) {
+			if c.typ == "pssh" {
+				return nil, true // drop
+			}
 			if c.typ != "traf" {
 				return nil, false
 			}
@@ -76,11 +82,16 @@ func StripFragmentProtection(frag []byte) []byte {
 	})
 }
 
-// removedProtectionBytes adds up the on-disk size of the senc/saiz/saio boxes
-// in a moof. That is how far the mdat moves once they are gone.
+// removedProtectionBytes adds up the on-disk size of the protection boxes in a
+// moof (see StripFragmentProtection). That is how far the mdat moves once they
+// are gone.
 func removedProtectionBytes(moofPayload []byte) int {
 	total := 0
 	walk(moofPayload, func(tf box) bool {
+		if tf.typ == "pssh" {
+			total += int(tf.hdrLen) + len(tf.payload)
+			return true
+		}
 		if tf.typ != "traf" {
 			return true
 		}
@@ -96,12 +107,17 @@ func removedProtectionBytes(moofPayload []byte) int {
 }
 
 // isProtectionBox reports whether b is one of the per-fragment encryption
-// boxes: senc, the saiz/saio boxes that locate its aux info, or the PIFF uuid
-// form of senc.
+// boxes in a traf: senc, the saiz/saio boxes that locate its aux info, the PIFF
+// uuid form of senc, or the sbgp/sgpd pair of a 'seig' sample group (which
+// marks samples as protected under a key id). Sample groups of any other type,
+// such as 'roll', are not protection and stay.
 func isProtectionBox(b box) bool {
 	switch b.typ {
 	case "senc", "saiz", "saio":
 		return true
+	case "sbgp", "sgpd":
+		// version+flags (4 bytes), then the grouping_type.
+		return len(b.payload) >= 8 && string(b.payload[4:8]) == "seig"
 	}
 	return isUUID(b, uuidPiffSenc)
 }

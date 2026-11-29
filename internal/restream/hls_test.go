@@ -1,12 +1,14 @@
 package restream
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/m314dev/m314dl/internal/engine"
 	"github.com/m314dev/m314dl/internal/manifest"
@@ -398,5 +400,70 @@ func TestSubtitleTracks(t *testing.T) {
 	hm := string(dash.masterPlaylist())
 	if !strings.Contains(hm, `CODECS="avc1.64001f,wvtt"`) {
 		t.Fatalf("fMP4 text codec should be in CODECS\n%s", hm)
+	}
+}
+
+// Every track of a live fMP4 channel stamps its segments with
+// EXT-X-PROGRAM-DATE-TIME from one shared media clock, so a segment covering
+// the same media time carries the same date in every rendition, whatever
+// media sequence number each track gave it.
+func TestProgramDateTimeAlignsTracks(t *testing.T) {
+	box := func(typ string, payload []byte) []byte {
+		b := make([]byte, 8+len(payload))
+		binary.BigEndian.PutUint32(b, uint32(8+len(payload)))
+		copy(b[4:], typ)
+		copy(b[8:], payload)
+		return b
+	}
+	init := func(ts uint32) []byte {
+		mdhd := make([]byte, 24) // version 0: v/f, creation, modification, timescale, duration
+		binary.BigEndian.PutUint32(mdhd[12:16], ts)
+		return box("moov", box("trak", box("mdia", box("mdhd", mdhd))))
+	}
+	frag := func(dt uint64) []byte {
+		tfdt := make([]byte, 12)
+		tfdt[0] = 1
+		binary.BigEndian.PutUint64(tfdt[4:], dt)
+		return append(box("moof", box("traf", box("tfdt", tfdt))), box("mdat", []byte("x"))...)
+	}
+	clock := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	pub := NewPublisher()
+	pub.now = func() time.Time { return clock }
+	st := func(typ manifest.MediaType) *manifest.Stream {
+		return &manifest.Stream{Type: typ, Init: &manifest.InitMap{URL: "i"}}
+	}
+	video := pub.AddTrack(TrackFromStream("video", st(manifest.Video), true, ""))
+	audio := pub.AddTrack(TrackFromStream("audio-ara", st(manifest.Audio), true, ""))
+	video.Init(init(90_000))
+	audio.Init(init(48_000))
+	// The audio track joined two segments earlier, so its numbering runs ahead.
+	const start = 37_168_076.0 // seconds on the source timeline, as on StarzPlay
+	for i := 0; i < 2; i++ {
+		audio.Segment(engine.SegmentInfo{Duration: 3.84}, frag(uint64((start-7.68+3.84*float64(i))*48_000)))
+	}
+	for i := 0; i < 3; i++ {
+		m := start + 3.84*float64(i)
+		video.Segment(engine.SegmentInfo{Duration: 3.84}, frag(uint64(m*90_000)))
+		audio.Segment(engine.SegmentInfo{Duration: 3.84}, frag(uint64(m*48_000)))
+	}
+	vt, _ := pub.Track("video")
+	at, _ := pub.Track("audio-ara")
+	dates := func(pl string) []string {
+		var out []string
+		for _, l := range strings.Split(pl, "\n") {
+			if strings.HasPrefix(l, "#EXT-X-PROGRAM-DATE-TIME:") {
+				out = append(out, strings.TrimPrefix(l, "#EXT-X-PROGRAM-DATE-TIME:"))
+			}
+		}
+		return out
+	}
+	vd, ad := dates(string(vt.mediaPlaylist())), dates(string(at.mediaPlaylist()))
+	if len(vd) != 3 || len(ad) != 5 {
+		t.Fatalf("dates: video %v, audio %v", vd, ad)
+	}
+	for i := range vd {
+		if vd[i] != ad[i+2] {
+			t.Fatalf("segment %d: video %s, audio %s; the same media time must carry the same date", i, vd[i], ad[i+2])
+		}
 	}
 }

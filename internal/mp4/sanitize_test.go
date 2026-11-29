@@ -55,6 +55,49 @@ func TestStripFragmentProtection(t *testing.T) {
 	}
 }
 
+// A decrypted fragment that still carried a pssh in its moof and a 'seig'
+// sample group in its traf was refused by Shaka over MSE (6010, encrypted
+// content without DRM info) although the samples and the init were clear.
+// Both are stripped; a sample group of another type ('roll') is kept; the
+// trun's data_offset drops by everything removed from the moof.
+func TestStripFragmentProtectionSeigAndPssh(t *testing.T) {
+	tfhd := mkFullBox("tfhd", 0, 0x020000, u32(1))
+	trun := mkFullBox("trun", 0, 0x000001|0x000200, concat(u32(1), u32(300), u32(50)))
+	senc := mkFullBox("senc", 0, 0, concat(u32(1), make([]byte, 8)))
+	seigSbgp := mkFullBox("sbgp", 0, 0, concat([]byte("seig"), u32(1), u32(1), u32(0x10001)))
+	seigSgpd := mkFullBox("sgpd", 1, 0, concat([]byte("seig"), u32(20), u32(1), []byte{0, 0, 1, 8}, make([]byte, 16)))
+	rollSbgp := mkFullBox("sbgp", 0, 0, concat([]byte("roll"), u32(1), u32(1), u32(1)))
+	pssh := mkFullBox("pssh", 0, 0, concat(make([]byte, 16), u32(4), []byte("sps1")))
+	frag := concat(
+		mkBox("moof", concat(pssh, mkBox("traf", concat(tfhd, trun, senc, seigSbgp, seigSgpd, rollSbgp)))),
+		mkBox("mdat", make([]byte, 50)),
+	)
+	out := StripFragmentProtection(frag)
+	if !tilesExactly(out) {
+		t.Fatal("output is not a well-formed box sequence")
+	}
+	for _, typ := range []string{"pssh", "senc", "seig"} {
+		if bytes.Contains(out, []byte(typ)) {
+			t.Fatalf("%s left in the fragment", typ)
+		}
+	}
+	if !bytes.Contains(out, []byte("roll")) {
+		t.Fatal("a non-protection sample group was dropped")
+	}
+	var newOff int32
+	walk(out, func(b box) bool {
+		if b.typ == "moof" {
+			if tr, ok := find(b.payload, "traf", "trun"); ok {
+				newOff = int32(binary.BigEndian.Uint32(tr.payload[8:12]))
+			}
+		}
+		return true
+	})
+	if removed := len(frag) - len(out); int(300-newOff) != removed {
+		t.Fatalf("trun data_offset dropped by %d, want %d", 300-newOff, removed)
+	}
+}
+
 func TestSanitizeInit(t *testing.T) {
 	// An encv sample entry holding sinf{frma='avc1', schm, schi{tenc}} next to
 	// an avcC (codec config) that must survive, plus a pssh at moov level.

@@ -29,6 +29,7 @@ import (
 
 	"github.com/m314dev/m314dl/internal/engine"
 	"github.com/m314dev/m314dl/internal/manifest"
+	"github.com/m314dev/m314dl/internal/mp4"
 )
 
 const (
@@ -60,6 +61,7 @@ type Publisher struct {
 	byID   map[string]*Track
 	start  time.Time
 	now    func() time.Time // wall clock; tests swap in their own
+	clock  *mediaClock      // media time -> wall clock, shared by every track
 
 	// ver goes up on every segment, init or end across all tracks. The DASH
 	// manifest body and each track's media playlist are cached and rebuilt
@@ -73,13 +75,54 @@ type Publisher struct {
 }
 
 func NewPublisher() *Publisher {
-	return &Publisher{byID: map[string]*Track{}, start: time.Now(), now: time.Now}
+	p := &Publisher{byID: map[string]*Track{}, start: time.Now(), now: time.Now}
+	p.clock = &mediaClock{now: func() time.Time { return p.now() }}
+	return p
+}
+
+// clockSlack is how far a segment's mapped wall-clock time may drift from now
+// before the media clock is re-anchored. Live segments are published within
+// seconds of real time, so a bigger gap means the source timeline jumped (a
+// restart, a new period), not drift.
+const clockSlack = 5 * time.Minute
+
+// mediaClock maps media time on the source timeline to wall-clock time, one
+// mapping for every track of a channel. Each live fMP4 segment gets an
+// EXT-X-PROGRAM-DATE-TIME from it, so players line the renditions up by time.
+// Without it they line them up by media sequence, and every track numbers its
+// own segments from whenever it started: on one channel the Arabic audio sat
+// nine segments (35 s) away from the picture in a player that does that
+// (Shaka, the Android WebView app).
+type mediaClock struct {
+	mu    sync.Mutex
+	now   func() time.Time
+	set   bool
+	media float64 // seconds on the source timeline
+	wall  time.Time
+}
+
+// at returns the wall-clock time of media time m. The first call anchors m to
+// now; later calls keep that anchor unless the result lands more than
+// clockSlack from now, which re-anchors.
+func (c *mediaClock) at(m float64) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if c.set {
+		t := c.wall.Add(time.Duration((m - c.media) * float64(time.Second)))
+		if d := t.Sub(now); d > -clockSlack && d < clockSlack {
+			return t
+		}
+	}
+	c.set, c.media, c.wall = true, m, now
+	return now
 }
 
 // AddTrack registers a track and returns the engine.Sink that feeds it. Call it
 // before serving; exactly one download stream writes the returned sink.
 func (p *Publisher) AddTrack(t *Track) engine.Sink {
 	t.ver = &p.ver
+	t.clock = p.clock
 	t.initChangeOK = p.AllowInitChange
 	p.tracks = append(p.tracks, t)
 	p.byID[t.ID] = t
@@ -253,6 +296,7 @@ type Track struct {
 
 	pendingDisc  bool // the next segment starts a new run after a gap; mark it
 	initChangeOK bool // see Publisher.AllowInitChange
+	clock        *mediaClock
 
 	mu          sync.RWMutex
 	init        []byte
@@ -281,6 +325,7 @@ type segment struct {
 	size    int64
 	data    []byte // live window only; a VOD segment's bytes live on disk
 	at      time.Time
+	pdt     time.Time // wall-clock time of its first sample; zero when unknown
 }
 
 // TrackFromStream builds a Track from a selected stream. id is a short,
@@ -418,6 +463,13 @@ func (t *Track) Segment(info engine.SegmentInfo, data []byte) error {
 	}
 	if t.live {
 		seg.data = append([]byte(nil), data...)
+		if t.fmp4 && t.clock != nil {
+			if ts, ok := mp4.InitTimescale(t.init); ok {
+				if dt, ok := mp4.FragmentDecodeTime(data); ok {
+					seg.pdt = t.clock.at(float64(dt) / float64(ts))
+				}
+			}
+		}
 	}
 	// A segment made for a different init than the one before it is a format
 	// change in HLS terms, and the playlist must say so.
@@ -572,6 +624,9 @@ func (t *Track) mediaPlaylist() []byte {
 		if t.fmp4 && s.initIdx >= 0 && s.initIdx != curInit {
 			curInit = s.initIdx
 			fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s\"\n", initName(curInit))
+		}
+		if !s.pdt.IsZero() {
+			fmt.Fprintf(&b, "#EXT-X-PROGRAM-DATE-TIME:%s\n", s.pdt.UTC().Format("2006-01-02T15:04:05.000Z"))
 		}
 		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%s\n", s.dur, s.name)
 	}
