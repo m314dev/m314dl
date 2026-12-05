@@ -97,7 +97,8 @@ type Stream struct {
 	FrameRate    float64
 	Codecs       string
 	Language     string
-	Name         string
+	Name         string // opaque id for files/picking (DASH: the Representation id, often a GUID)
+	Label        string // human track title for muxing (HLS NAME / DASH <Label>); empty = none
 	Channels     string
 	Default      bool
 	AudioGroup   string // HLS: the rendition groups this video variant references

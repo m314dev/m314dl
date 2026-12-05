@@ -46,6 +46,7 @@ type adaptXML struct {
 	MimeType          string    `xml:"mimeType,attr"`
 	ContentType       string    `xml:"contentType,attr"`
 	Lang              string    `xml:"lang,attr"`
+	Labels            []string  `xml:"Label"`
 	Codecs            string    `xml:"codecs,attr"`
 	FrameRate         string    `xml:"frameRate,attr"`
 	Width             int       `xml:"width,attr"`
@@ -79,6 +80,7 @@ type repXML struct {
 	MimeType          string    `xml:"mimeType,attr"`
 	FrameRate         string    `xml:"frameRate,attr"`
 	Lang              string    `xml:"lang,attr"`
+	Labels            []string  `xml:"Label"`
 	BaseURL           []string  `xml:"BaseURL"`
 	SegmentTemplate   *tmplXML  `xml:"SegmentTemplate"`
 	SegmentList       *listXML  `xml:"SegmentList"`
@@ -277,6 +279,11 @@ func buildStream(as *adaptXML, rep *repXML, ai, ri int) *manifest.Stream {
 		Codecs:   firstNonEmpty(rep.Codecs, as.Codecs),
 		Language: firstNonEmpty(rep.Lang, as.Lang),
 		Name:     rep.ID,
+		// Human title from the MPD <Label>, if any. Never rep.ID: that is an
+		// opaque id, on some services a GUID, and muxing it as the track title
+		// gave subtitle tracks names like "ecb4d0cb-ba58-...". Empty leaves the
+		// track with its language tag only, which players show fine.
+		Label: firstNonEmpty(first(rep.Labels), first(as.Labels)),
 	}
 	st.FrameRate = parseFrameRate(firstNonEmpty(rep.FrameRate, as.FrameRate))
 	channels := rep.AudioChannels
@@ -766,6 +773,17 @@ func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if v != "" {
 			return v
+		}
+	}
+	return ""
+}
+
+// first returns the first non-blank element of vals, trimmed, or "" when there
+// is none. Used for the <Label> lists.
+func first(vals []string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
 		}
 	}
 	return ""

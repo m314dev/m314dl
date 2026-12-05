@@ -159,6 +159,7 @@ func ParseMaster(body []byte, baseURL string) (*manifest.Master, error) {
 				GroupID:     a["GROUP-ID"],
 				Language:    a["LANGUAGE"],
 				Name:        a["NAME"],
+				Label:       a["NAME"], // the m3u8 NAME is already a human title
 				Channels:    a["CHANNELS"],
 				Default:     a["DEFAULT"] == "YES",
 			}

@@ -723,7 +723,7 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		}
 		muxInputs = append(muxInputs, mux.Input{
 			Path: subPath, Type: manifest.Subtitles, Language: r.st.Language,
-			Name: r.st.Name, Default: r.st.Default,
+			Name: r.st.Name, Label: r.st.Label, Default: r.st.Default,
 		})
 	}
 	logv("phase subtitle-convert: %s", time.Since(tFinalize).Round(time.Millisecond))

@@ -18,6 +18,7 @@ type Input struct {
 	Type     manifest.MediaType
 	Language string
 	Name     string
+	Label    string // human track title; empty leaves the track with its language only
 	Default  bool
 	Codecs   string // the manifest's CODECS value for this track, if it had one
 }
@@ -172,8 +173,8 @@ func muxArgs(inputs []Input, outPath string, dropCorrupt bool) []string {
 			if in.Language != "" {
 				args = append(args, fmt.Sprintf("-metadata:s:s:%d", si), "language="+lang639(in.Language))
 			}
-			if in.Name != "" {
-				args = append(args, fmt.Sprintf("-metadata:s:s:%d", si), "title="+in.Name)
+			if in.Label != "" { // a human title, never the opaque Name
+				args = append(args, fmt.Sprintf("-metadata:s:s:%d", si), "title="+in.Label)
 			}
 			// Mark the first subtitle track as default, so a player turns it on
 			// without the viewer having to pick a track.

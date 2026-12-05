@@ -525,3 +525,48 @@ func TestLiveZeroUpdatePeriodPollsPerSegment(t *testing.T) {
 		t.Fatalf("Refresh = %s, want 4s (one segment)", st.Refresh)
 	}
 }
+
+// A subtitle track's title comes from <Label>, never from the Representation
+// id. Some services use a GUID there and it must not become the track name.
+func TestSubtitleLabelNotID(t *testing.T) {
+	const mpd = `<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT1S">
+ <Period>
+  <AdaptationSet mimeType="application/mp4" codecs="wvtt" lang="ar">
+   <Representation id="ecb4d0cb-ba58-474d-8581-d2ef5af0de08" bandwidth="1">
+    <SegmentList duration="1" timescale="1"><SegmentURL media="s.mp4"/></SegmentList>
+   </Representation>
+  </AdaptationSet>
+  <AdaptationSet mimeType="application/mp4" codecs="wvtt" lang="en">
+   <Label>English</Label>
+   <Representation id="deadbeef-0000" bandwidth="1">
+    <SegmentList duration="1" timescale="1"><SegmentURL media="e.mp4"/></SegmentList>
+   </Representation>
+  </AdaptationSet>
+ </Period>
+</MPD>`
+	m, err := Parse([]byte(mpd), "https://ex.com/d/x.mpd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subs []*manifest.Stream
+	for _, s := range m.Streams {
+		if s.Type == manifest.Subtitles {
+			subs = append(subs, s)
+		}
+	}
+	if len(subs) != 2 {
+		t.Fatalf("want 2 subtitle tracks, got %d", len(subs))
+	}
+	for _, s := range subs {
+		if strings.Contains(s.Label, s.Name) && s.Name != "" {
+			t.Errorf("Label %q leaked the id %q", s.Label, s.Name)
+		}
+	}
+	if subs[0].Label != "" {
+		t.Errorf("no <Label>: Label should be empty, got %q", subs[0].Label)
+	}
+	if subs[1].Label != "English" {
+		t.Errorf("Label from <Label> = %q, want English", subs[1].Label)
+	}
+}
