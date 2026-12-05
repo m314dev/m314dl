@@ -19,7 +19,7 @@ type Input struct {
 	Language string
 	Name     string
 	Label    string // human track title; empty leaves the track with its language only
-	Default  bool
+	Default  bool   // the manifest flag; the mux ignores it and makes the first track of each type default
 	Codecs   string // the manifest's CODECS value for this track, if it had one
 }
 
@@ -165,8 +165,13 @@ func muxArgs(inputs []Input, outPath string, dropCorrupt bool) []string {
 			if in.Language != "" {
 				args = append(args, fmt.Sprintf("-metadata:s:a:%d", ai), "language="+lang639(in.Language))
 			}
-			if in.Default {
+			// One default per track type: the first. ffmpeg copies the source
+			// disposition, and some manifests flag every track default, so the
+			// rest are cleared ("0" drops all flags) or they all stay default.
+			if ai == 0 {
 				args = append(args, fmt.Sprintf("-disposition:a:%d", ai), "default")
+			} else {
+				args = append(args, fmt.Sprintf("-disposition:a:%d", ai), "0")
 			}
 			ai++
 		case manifest.Subtitles:
@@ -180,6 +185,8 @@ func muxArgs(inputs []Input, outPath string, dropCorrupt bool) []string {
 			// without the viewer having to pick a track.
 			if si == 0 {
 				args = append(args, fmt.Sprintf("-disposition:s:%d", si), "default")
+			} else {
+				args = append(args, fmt.Sprintf("-disposition:s:%d", si), "0")
 			}
 			si++
 		}

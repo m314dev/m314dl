@@ -233,3 +233,24 @@ func TestMuxSurvivesOneLostTSPacket(t *testing.T) {
 }
 
 func pid(pkt []byte) int { return int(pkt[1]&0x1f)<<8 | int(pkt[2]) }
+
+// Only the first track of each type is default in the output, whatever the
+// source flagged.
+func TestMuxArgsOneDefaultPerType(t *testing.T) {
+	ins := []Input{
+		{Path: "v.m4s", Type: manifest.Video},
+		{Path: "a1.m4s", Type: manifest.Audio, Language: "ar", Default: true},
+		{Path: "a2.m4s", Type: manifest.Audio, Language: "en", Default: true},
+		{Path: "s1.vtt", Type: manifest.Subtitles, Language: "ar", Default: true},
+		{Path: "s2.vtt", Type: manifest.Subtitles, Language: "en", Default: true},
+	}
+	args := strings.Join(muxArgs(ins, "o.mkv", false), " ")
+	for _, want := range []string{"-disposition:a:0 default", "-disposition:a:1 0", "-disposition:s:0 default", "-disposition:s:1 0"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args miss %q: %s", want, args)
+		}
+	}
+	if strings.Contains(args, "-disposition:a:1 default") || strings.Contains(args, "-disposition:s:1 default") {
+		t.Errorf("second track must not be default: %s", args)
+	}
+}
