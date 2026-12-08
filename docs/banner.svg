@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" font-family="SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">
+<defs>
+  <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#1a1b26"/><stop offset="1" stop-color="#1f2335"/>
+  </linearGradient>
+  <linearGradient id="bar" x1="0" x2="1">
+    <stop offset="0" stop-color="#7dcfff"/><stop offset="1" stop-color="#9ece6a"/>
+  </linearGradient>
+</defs>
+<rect width="1200" height="300" rx="14" fill="url(#g)"/>
+<circle cx="24" cy="24" r="6" fill="#f7768e"/><circle cx="44" cy="24" r="6" fill="#e0af68"/><circle cx="64" cy="24" r="6" fill="#9ece6a"/>
+<text x="60" y="118" font-size="72" font-weight="700" fill="#c0caf5" letter-spacing="-2">m314dl</text><rect x="322" y="66" width="22" height="56" rx="3" fill="#7dcfff"/>
+<text x="60" y="160" font-size="22" fill="#7982a9">Download, decrypt and mux a stream in one pass. One Go binary, no mp4decrypt.</text>
+<rect x="60" y="196" width="210" height="30" rx="15" fill="#24283b" stroke="#3b4261"/><text x="165.0" y="216" text-anchor="middle" fill="#c0caf5" font-size="14">HLS · DASH · Smooth</text><rect x="282" y="196" width="325" height="30" rx="15" fill="#24283b" stroke="#3b4261"/><text x="444.5" y="216" text-anchor="middle" fill="#c0caf5" font-size="14">CENC · cbcs decrypted in flight</text><rect x="619" y="196" width="162" height="30" rx="15" fill="#24283b" stroke="#3b4261"/><text x="700.0" y="216" text-anchor="middle" fill="#c0caf5" font-size="14">live recording</text><rect x="793" y="196" width="287" height="30" rx="15" fill="#24283b" stroke="#3b4261"/><text x="936.5" y="216" text-anchor="middle" fill="#c0caf5" font-size="14">restream as HLS / TS / DASH</text><text x="60" y="264" font-size="15" fill="#565f89">$ </text>
+<text x="80" y="264" font-size="15" fill="#c0caf5">brew install m314dev/tap/m314dl</text>
+<text x="420" y="264" font-size="15" fill="#565f89">·</text>
+<text x="440" y="264" font-size="15" fill="#c0caf5">scoop install m314dl</text>
+<text x="680" y="264" font-size="15" fill="#565f89">·</text>
+<text x="700" y="264" font-size="15" fill="#c0caf5">go install github.com/m314dev/m314dl@latest</text>
+<rect x="1060" y="60" width="80" height="8" rx="4" fill="#24283b"/>
+<rect x="1060" y="60" width="80" height="8" rx="4" fill="url(#bar)"/>
+<text x="1140" y="100" font-size="13" text-anchor="end" fill="#565f89">155 MB in 0.95 s</text>
+</svg>

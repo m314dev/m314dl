@@ -1,5 +1,7 @@
 # m314dl
 
+<p align="center"><img src="docs/banner.svg" width="100%" alt="m314dl: download, decrypt and mux a stream in one pass. One Go binary, no mp4decrypt. HLS, DASH and Smooth Streaming; CENC and cbcs decrypted in flight; live recording; restream as HLS, TS or DASH."></p>
+
 **A fast HLS and DASH downloader in one Go binary.** m314dl downloads `.m3u8`
 and `.mpd` streams, decrypts CENC and cbcs content with keys you supply in the
 same pass as the download (no `mp4decrypt`, no `shaka-packager` step), records
@@ -10,13 +12,18 @@ MPEG-TS or DASH for other players.
 [![Downloads](https://img.shields.io/github/downloads/m314dev/m314dl/total)](https://github.com/m314dev/m314dl/releases)
 [![Go version](https://img.shields.io/github/go-mod/go-version/m314dev/m314dl)](go.mod)
 [![License: MIT](https://img.shields.io/github/license/m314dev/m314dl)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/m314dev/m314dl?style=flat)](https://github.com/m314dev/m314dl/stargazers)
+[![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-5c7cfa)](#install)
+[![Homebrew](https://img.shields.io/badge/brew-m314dev%2Ftap-f9a03f?logo=homebrew&logoColor=white)](#install)
+[![Scoop](https://img.shields.io/badge/scoop-m314dev%2Fbucket-4f9bd9)](#install)
+[![Docker](https://img.shields.io/badge/docker-ghcr.io%2Fm314dev%2Fm314dl-2496ed?logo=docker&logoColor=white)](#install)
 
 ```sh
 m314dl -o out.mp4 https://example.com/master.m3u8            # download an HLS stream
 m314dl -key KID:KEY -o out.mp4 https://example.com/video.mpd # download and decrypt a DASH stream
 ```
 
-<img src="docs/progress.svg" width="100%" alt="m314dl in a terminal downloading an HLS stream: a progress bar with the percentage, segments done, size, speed, ETA and connections, then a done line with the output size, elapsed time and average speed">
+<img src="docs/demo.svg" width="100%" alt="m314dl in a terminal downloading and decrypting a DASH stream: the selected video, audio and subtitle tracks, a progress bar filling up with the percentage, segments done, size, speed, ETA and connections, then a done line with the output size, elapsed time and average speed">
 
 If you use [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE),
 [vsd](https://github.com/clitic/vsd), `yt-dlp` or `ffmpeg` for this today,
@@ -128,6 +135,8 @@ Wall-clock time to download, decrypt and mux a 5-minute 1080p stream (about
 150 MB, 75 segments per track), served from localhost with a simulated 50 ms CDN
 round trip. Best of 3, and every output was checked to be full length (155 MB).
 Lower is better.
+
+<img src="docs/bench.svg" width="100%" alt="Grouped bar chart of the five benchmark cases: m314dl takes 0.91 to 0.99 seconds in every case, vsd 1.60 to 1.95 seconds, N_m3u8DL-RE 1.08 to 2.69 seconds, slowest on DASH CENC">
 
 | Case | **m314dl** | vsd 0.5.0 | N_m3u8DL-RE 0.6.0 |
 |---|---|---|---|
