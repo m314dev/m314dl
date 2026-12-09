@@ -106,6 +106,7 @@ type Stream struct {
 	GroupID      string // HLS: the group this rendition belongs to
 	MuxedAudio   bool   // HLS variant whose video segments also carry the audio
 	Live         bool
+	RawTS        bool  // a live MPEG-TS body with no manifest, piped in whole; see source.LiveTSTrack
 	MediaSeq     int64 // first segment's media sequence (tracks the live window)
 	TargetDur    float64
 	Refresh      time.Duration // how often to re-fetch a live playlist

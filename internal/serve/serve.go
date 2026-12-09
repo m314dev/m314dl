@@ -5,9 +5,11 @@
 //   - HLS (-serve-format hls, the default): a multivariant playlist plus a
 //     rolling window of segments, with one media playlist per track.
 //   - MPEG-TS (-serve-format ts): a single continuous transport stream that is
-//     copied out to every viewer. It needs one muxed TS source track. It is
-//     the only output for a live MPEG-TS source (source.LiveTSKind), which is
-//     piped in as it arrives instead of downloaded segment by segment.
+//     copied out to every viewer. It needs one muxed TS source track.
+//
+// A live MPEG-TS source (source.LiveTSKind) is piped in as it arrives instead
+// of downloaded segment by segment. It goes out as TS, or as HLS with the
+// stream cut into segments at its keyframes.
 package serve
 
 import (
@@ -117,20 +119,20 @@ type Job struct {
 type Resolver func(ctx context.Context) ([]*manifest.Stream, error)
 
 // CheckFormat settles the output format for a source of this kind. A live
-// MPEG-TS source goes out only as TS: it has no segments, and the HLS and DASH
-// packagers are built on them. So for that kind an unset format means ts, not
-// the usual hls, and anything else is refused.
+// MPEG-TS source goes out as TS, or as HLS cut at its keyframes. It cannot go
+// out as DASH, which needs fMP4 segments. For that kind an unset format means
+// ts, not the usual hls.
 func CheckFormat(kind, format string) (string, error) {
 	if kind != source.LiveTSKind {
 		return format, nil
 	}
 	switch format {
-	case "ts", "mpegts":
+	case "ts", "mpegts", "hls":
 		return format, nil
 	case "":
 		return "ts", nil
 	}
-	return "", fmt.Errorf("a live MPEG-TS source can only be restreamed as ts, not %s", format)
+	return "", fmt.Errorf("a live MPEG-TS source can be restreamed as ts or hls, not %s", format)
 }
 
 // Run builds the output for the selected streams and hands over to the run
@@ -270,6 +272,13 @@ func BuildOutputs(o Options, selected []*manifest.Stream, tmpDir string, logv fu
 		return pub, restream.NewServer(pub).DASHHandler(), "/live.mpd", jobs, nil
 	case "", "hls":
 		pub, jobs := buildPublisherJobs(streams, tmpDir, true)
+		// A raw TS pipe has no segments of its own: cut it at its keyframes
+		// on the way into the track.
+		for i := range jobs {
+			if jobs[i].st.RawTS {
+				jobs[i].sink = restream.NewTSSegmenter(jobs[i].sink, restream.TSSegmentTarget, logv)
+			}
+		}
 		return pub, restream.NewServer(pub).Handler(), "/live.m3u8", jobs, nil
 	default:
 		return nil, nil, "", nil, fmt.Errorf("-serve-format %q: want hls, ts, or dash", o.Format)

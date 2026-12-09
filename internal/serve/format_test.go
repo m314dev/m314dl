@@ -6,9 +6,9 @@ import (
 	"github.com/m314dev/m314dl/internal/source"
 )
 
-// A raw live TS source can only go out as TS, so leaving the format unset
-// picks ts for it instead of the usual hls. Other kinds keep what they were
-// given, unset included.
+// A raw live TS source goes out as TS or as HLS, and leaving the format unset
+// picks ts for it instead of the usual hls. DASH needs fMP4 and is refused.
+// Other kinds keep what they were given, unset included.
 func TestCheckFormat(t *testing.T) {
 	for _, c := range []struct {
 		kind, in, want string
@@ -16,7 +16,7 @@ func TestCheckFormat(t *testing.T) {
 	}{
 		{source.LiveTSKind, "", "ts", false},
 		{source.LiveTSKind, "mpegts", "mpegts", false},
-		{source.LiveTSKind, "hls", "", true},
+		{source.LiveTSKind, "hls", "hls", false},
 		{source.LiveTSKind, "dash", "", true},
 		{"hls", "", "", false},
 		{"dash", "dash", "dash", false},

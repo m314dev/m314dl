@@ -7,10 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/m314dev/m314dl/internal/tstest"
 )
 
 // liveSource serves a raw live transport stream: numbered TS packets,
@@ -78,7 +82,7 @@ func waitOpen(t *testing.T, open *atomic.Int32, want int32) {
 }
 
 // A raw live TS source restreams as TS: the body is piped to the viewer as it
-// arrives, with nothing spooled to disk. An output that needs segments is
+// arrives, with nothing spooled to disk. DASH, which needs fMP4 segments, is
 // refused at start. Stopping the channel closes the connection to the source.
 func TestWorkerLiveTSChannel(t *testing.T) {
 	var open atomic.Int32
@@ -87,9 +91,9 @@ func TestWorkerLiveTSChannel(t *testing.T) {
 	src := origin.URL + "/live.ts"
 	w := newWorkerServer("", 32, "", "test", 0, nil)
 
-	rec := workerReq(t, w, "POST", "/api/channels", `{"id":"bad","url":"`+src+`","format":"hls"}`, "")
-	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "only be restreamed as ts") {
-		t.Fatalf("hls output of a raw TS source: %d %s", rec.Code, rec.Body)
+	rec := workerReq(t, w, "POST", "/api/channels", `{"id":"bad","url":"`+src+`","format":"dash"}`, "")
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "ts or hls, not dash") {
+		t.Fatalf("dash output of a raw TS source: %d %s", rec.Code, rec.Body)
 	}
 	rec = workerReq(t, w, "POST", "/api/channels", `{"id":"tv","url":"`+src+`","format":"ts"}`, "")
 	if rec.Code != 200 {
@@ -201,4 +205,147 @@ func TestWorkerOnDemandKindChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// tsOrigin serves a synthetic live transport stream, chunked with no length,
+// about 40 times faster than real time. While drop is set, every connection
+// is cut after a second of media.
+func tsOrigin(open *atomic.Int32, drop *atomic.Bool) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		open.Add(1)
+		defer open.Add(-1)
+		w.Header().Set("Content-Type", "video/mp2t")
+		w.(http.Flusher).Flush()
+		var g tstest.Gen
+		for r.Context().Err() == nil {
+			if _, err := w.Write(g.Seconds(1)); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			if drop.Load() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}))
+}
+
+// playlistUntil polls a channel's media playlist until ok says so.
+func playlistUntil(t *testing.T, w *workerServer, path string, ok func(string) bool) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		if rec := workerReq(t, w, "GET", path, "", ""); rec.Code == 200 {
+			if last = rec.Body.String(); ok(last) {
+				return last
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("playlist %s never reached the wanted state; last:\n%s", path, last)
+	return ""
+}
+
+// A raw live TS source restreams as HLS: the pipe is cut into segments at
+// keyframes, each about the target length and starting with the tables; a
+// dropped connection is reopened and the seam shows as a discontinuity.
+func TestWorkerLiveTSAsHLS(t *testing.T) {
+	var open atomic.Int32
+	var drop atomic.Bool
+	origin := tsOrigin(&open, &drop)
+	defer origin.Close()
+	w := newWorkerServer("", 32, "", "test", 0, nil)
+
+	rec := workerReq(t, w, "POST", "/api/channels", `{"id":"tv","url":"`+origin.URL+`/live.ts","format":"hls"}`, "")
+	if rec.Code != 200 {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	var v channelView
+	json.Unmarshal(rec.Body.Bytes(), &v)
+	if v.State != "running" || !v.Source.Live || v.Media != "/tv/live.m3u8" || v.Source.Kind != "livets" {
+		t.Fatalf("channel view: %+v", v)
+	}
+	master := workerReq(t, w, "GET", "/tv/live.m3u8", "", "")
+	if master.Code != 200 || !strings.Contains(master.Body.String(), "#EXT-X-STREAM-INF") {
+		t.Fatalf("master playlist: %d %s", master.Code, master.Body)
+	}
+	var mediaPath string
+	for _, line := range strings.Split(master.Body.String(), "\n") {
+		if strings.HasSuffix(line, ".m3u8") {
+			mediaPath = "/tv/" + line
+		}
+	}
+	pl := playlistUntil(t, w, mediaPath, func(s string) bool { return strings.Count(s, "#EXTINF:") >= 3 })
+
+	var segs []string
+	for _, line := range strings.Split(pl, "\n") {
+		if strings.HasPrefix(line, "#EXTINF:") {
+			d, _ := strconv.ParseFloat(strings.TrimSuffix(strings.TrimPrefix(line, "#EXTINF:"), ","), 64)
+			if d != 6 {
+				t.Errorf("segment of %v s; want 6 (keyframes every 2 s, cut at the first past 6)", d)
+			}
+		} else if strings.HasSuffix(line, ".ts") {
+			segs = append(segs, line)
+		}
+	}
+	if strings.Contains(pl, "#EXT-X-DISCONTINUITY") {
+		t.Fatalf("a discontinuity before any drop:\n%s", pl)
+	}
+	seg := workerReq(t, w, "GET", path.Dir(mediaPath)+"/"+segs[len(segs)-1], "", "")
+	if seg.Code != 200 || seg.Header().Get("Content-Type") != "video/mp2t" {
+		t.Fatalf("segment: %d %s", seg.Code, seg.Header().Get("Content-Type"))
+	}
+	b := seg.Body.Bytes()
+	if len(b)%188 != 0 || b[1]&0x1f != 0 || b[2] != 0 || uint16(b[189]&0x1f)<<8|uint16(b[190]) != tstest.PMTPID {
+		t.Fatalf("segment of %d bytes does not start with PAT then PMT", len(b))
+	}
+	keyAt := -1
+	for off := 0; off+188 <= len(b); off += 188 {
+		p := b[off : off+188]
+		if pid := uint16(p[1]&0x1f)<<8 | uint16(p[2]); pid == tstest.VideoPID && p[1]&0x40 != 0 {
+			if !tstest.Keyframe(p) {
+				t.Fatalf("the segment's first video frame, packet %d, is not a keyframe", off/188)
+			}
+			keyAt = off / 188
+			break
+		}
+	}
+	if keyAt < 0 {
+		t.Fatal("no video frame in the segment")
+	}
+	if left, _ := os.ReadDir(w.channel("tv").tmpDir); len(left) != 0 {
+		t.Fatalf("the channel spooled %d files; a live window stays in memory", len(left))
+	}
+
+	// Drop the connection: the pipe reopens it, the view counts it, and the
+	// segment after the seam is marked.
+	seqBefore := mediaSeq(pl)
+	drop.Store(true)
+	pl = playlistUntil(t, w, mediaPath, func(s string) bool { return strings.Contains(s, "#EXT-X-DISCONTINUITY") })
+	drop.Store(false)
+	if seq := mediaSeq(pl); seq < seqBefore {
+		t.Fatalf("media sequence went from %d to %d across the drop", seqBefore, seq)
+	}
+	json.Unmarshal(workerReq(t, w, "GET", "/api/channels/tv", "", "").Body.Bytes(), &v)
+	if v.Source.Restarts < 1 {
+		t.Fatalf("restarts = %d after a dropped connection, want at least 1", v.Source.Restarts)
+	}
+	if strings.Contains(v.Source.LastError, origin.URL) {
+		t.Fatalf("the source URL leaked into last_error: %q", v.Source.LastError)
+	}
+	if rec := workerReq(t, w, "DELETE", "/api/channels/tv", "", ""); rec.Code != 200 {
+		t.Fatalf("stop: %d", rec.Code)
+	}
+	waitOpen(t, &open, 0)
+}
+
+func mediaSeq(pl string) int64 {
+	for _, line := range strings.Split(pl, "\n") {
+		if strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:") {
+			n, _ := strconv.ParseInt(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"), 10, 64)
+			return n
+		}
+	}
+	return -1
 }

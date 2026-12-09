@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/m314dev/m314dl/internal/restream"
-	"github.com/m314dev/m314dl/internal/source"
 )
 
 // The numbers a controller reads off a channel. Totals come from the parts
@@ -191,10 +190,10 @@ func health(state, kind string, uptime time.Duration, tracks []trackView, errsPe
 			realtime = t.Realtime
 		}
 	}
-	// A raw TS pipe has no segment duration; a segmented source whose target
-	// duration is not known yet gets the same allowance.
+	// A raw TS fan-out has no segment duration; a segmented source whose
+	// target duration is not known yet gets the same allowance.
 	stalledAfter := stalledAfterTS
-	if kind != source.LiveTSKind && longest > 0 {
+	if longest > 0 {
 		stalledAfter = longest * stalledAfterTargets
 	}
 	switch {

@@ -75,7 +75,8 @@ func findSync(b []byte, n int) int {
 // source's own transport stream, video with the audio muxed in, live.
 func LiveTSTrack(m *manifest.Master) *manifest.Stream {
 	st := *m.Streams[0]
-	st.Type, st.ID, st.MuxedAudio, st.Live = manifest.Video, "ts", true, true
+	st.Type, st.ID, st.MuxedAudio, st.Live, st.RawTS = manifest.Video, "ts", true, true, true
+	st.Segments = nil
 	return &st
 }
 
@@ -128,24 +129,28 @@ var (
 // reconnect, not before: the connection that is working is left alone, and a
 // URL that redirects to an expiring token fetches a fresh one each time. The
 // sink sees one stream with a jump at the seam, and the TS output's continuity
-// counters carry on across it, as across an HLS segment boundary. PipeLiveTS
-// returns an error once pipeAttempts connections in a row have brought no
-// media, and at once when the sink fails.
+// counters carry on across it, as across an HLS segment boundary. The first
+// bytes after a reconnect are handed over with Discontinuity set, for a sink
+// that cuts segments. PipeLiveTS returns an error once pipeAttempts
+// connections in a row have brought no media, and at once when the sink
+// fails.
 func PipeLiveTS(ctx context.Context, in *Live, st *manifest.Stream, sink engine.Sink, logv func(string, ...any)) error {
 	if logv == nil {
 		logv = func(string, ...any) {}
 	}
 	failed, backoff := 0, pipeBackoff
+	seam := &seamSink{Sink: sink}
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			in.Reconnects.Add(1)
+			seam.pending = true
 		}
 		start := time.Now()
 		cur := in.Track(st.ID)
 		if cur == nil {
 			cur = st
 		}
-		n, err := pipeOnce(ctx, in.Client, cur.PlaylistURL, sink)
+		n, err := pipeOnce(ctx, in.Client, cur.PlaylistURL, seam)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -170,6 +175,19 @@ func PipeLiveTS(ctx context.Context, in *Live, st *manifest.Stream, sink engine.
 		}
 		backoff = min(2*backoff, pipeMaxBackoff)
 	}
+}
+
+// seamSink marks the first chunk after a reconnect as a discontinuity.
+type seamSink struct {
+	engine.Sink
+	pending bool
+}
+
+func (s *seamSink) Segment(info engine.SegmentInfo, data []byte) error {
+	if s.pending {
+		info.Discontinuity, s.pending = true, false
+	}
+	return s.Sink.Segment(info, data)
 }
 
 // pipeOnce runs one connection: it opens u and pipes the body into sink until

@@ -419,6 +419,8 @@ m314dl -serve :8314 -serve-format ts https://example.com/live.m3u8
 
 # a raw live MPEG-TS URL (no playlist) is piped straight through as TS
 m314dl -serve :8314 http://example.com/channel.ts
+# or cut into HLS segments at its keyframes (about 6 s each)
+m314dl -serve :8314 -serve-format hls http://example.com/channel.ts
 
 # serve live DASH (dash.js, Shaka, ExoPlayer)
 m314dl -serve :8314 -serve-format dash https://example.com/manifest.mpd
@@ -465,11 +467,16 @@ client.)
   is current and the player waits for the next PAT/PMT and keyframe before it
   shows a picture.
 - A raw live MPEG-TS URL, one endless body with no playlist, is the only input
-  that skips the segment engine. Its packets are piped to the viewers as they
-  arrive, the connection is reopened when the source drops it, and TS is the
-  only output it can take (`-serve-format` defaults to it). Without `-serve`
-  such a URL is recorded like any direct file; in an M3U list it is skipped
-  like other live entries.
+  that skips the segment engine. Its packets are piped in as they arrive and
+  the connection is reopened, with backoff, when the source drops it.
+  `-serve-format` defaults to `ts` for it: the packets go straight out to the
+  viewers. With `hls` the stream is cut into segments at its video keyframes,
+  the first one at or past 6 seconds, each starting with a copy of the PAT and
+  PMT, with every audio track kept as the source muxed it; a reconnect or a
+  jump in the timestamps closes the open segment and marks the next one as a
+  discontinuity. DASH is refused, it needs fMP4. Without `-serve` such a URL
+  is recorded like any direct file; in an M3U list it is skipped like other
+  live entries.
 - An fMP4 source, or separate video and audio, goes through one FFmpeg remux.
   m314dl runs a single long-lived FFmpeg that copies the decrypted tracks into
   TS and muxes in separate audio. It's one process for the whole stream, not one
