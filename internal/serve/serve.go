@@ -167,7 +167,9 @@ func Run(ctx context.Context, o Options, client *httpx.Client, kind string,
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			in.Store(source.NewLive(kind, client, keys, sel))
+			live := source.NewLive(kind, client, keys, sel)
+			live.Reload = resolve
+			in.Store(live)
 			pres, h, _, jobs, err := BuildOutputs(o, sel, tmpDir, logv)
 			return pres, h, jobs, err
 		}
@@ -187,7 +189,9 @@ func Run(ctx context.Context, o Options, client *httpx.Client, kind string,
 	for _, j := range jobs {
 		fmt.Fprintf(os.Stderr, "restream track %s\n", j.st)
 	}
-	return serve(ctx, o, source.NewLive(kind, client, keys, selected), jobs, pres, handler, path, bbtsKey, threadCeiling, logv)
+	live := source.NewLive(kind, client, keys, selected)
+	live.Reload = resolve
+	return serve(ctx, o, live, jobs, pres, handler, path, bbtsKey, threadCeiling, logv)
 }
 
 // BuildOutputs turns the selected streams into an output that is ready to run:

@@ -464,7 +464,7 @@ func (w *workerServer) startChannel(req channelReq) (*channel, error) {
 			ch.mu.Lock()
 			ch.selected = sel
 			ch.mu.Unlock()
-			ch.in.Store(source.NewLive(kind, client, keys, sel))
+			ch.in.Store(ch.newLive(w, keys, sel))
 			pres, h, _, jobs, err := serve.BuildOutputs(o, sel, tmpDir, ch.verbose)
 			return pres, h, jobs, err
 		}
@@ -482,7 +482,7 @@ func (w *workerServer) startChannel(req channelReq) (*channel, error) {
 			os.RemoveAll(tmpDir)
 			return nil, err
 		}
-		ch.in.Store(source.NewLive(kind, client, keys, selected))
+		ch.in.Store(ch.newLive(w, keys, selected))
 		ch.viewers = serve.NewViewers(viewerWindow)
 		ch.handler = ch.viewers.Wrap(countBytes(handler, &ch.out))
 		ch.pres, ch.mediaPath, jobs = pres, "/"+req.ID+path, built
@@ -619,7 +619,7 @@ type sourceView struct {
 	Kind         string `json:"kind"` // hls | dash | mss | livets
 	Live         bool   `json:"live"`
 	Swaps        int    `json:"swaps"`      // inputs replaced through PATCH
-	Restarts     int64  `json:"restarts"`   // on-demand starts after the first, plus raw TS reconnects
+	Restarts     int64  `json:"restarts"`   // on-demand starts after the first, raw TS reconnects, and new links after an expired one
 	LastError    string `json:"last_error"` // why the last start or run ended, or the newest stall warning
 	Bytes        int64  `json:"bytes"`
 	BPS          int64  `json:"bps"`
@@ -668,7 +668,7 @@ func (ch *channel) view() channelView {
 	ch.mu.Unlock()
 
 	if in := ch.in.Load(); in != nil {
-		v.Source.Restarts += in.Reconnects.Load()
+		v.Source.Restarts += in.Reconnects.Load() + in.Relinks.Load()
 	}
 	if ch.od != nil {
 		v.State, v.Idle, v.Output.Viewers = ch.od.State(), ch.idle.String(), ch.od.Viewers()
@@ -783,6 +783,30 @@ func selectAndExpand(ctx context.Context, client *httpx.Client, kind string, mas
 		}
 	}
 	return selected, nil
+}
+
+// newLive is the channel's input as the download loops see it. Its Reload
+// loads the channel's current URL again and selects by the same rules, so a
+// signed link that expires is replaced without a restart.
+func (ch *channel) newLive(w *workerServer, keys map[[16]byte][]byte, sel []*manifest.Stream) *source.Live {
+	in := source.NewLive(ch.kind, ch.client, keys, sel)
+	in.Reload = func(ctx context.Context) ([]*manifest.Stream, error) {
+		ch.mu.Lock()
+		url, keys := ch.req.URL, ch.keys
+		ch.mu.Unlock()
+		k, sel, err := w.resolve(ctx, ch.client, url, keys, ch.ve, ch.ae, ch.se)
+		if err != nil {
+			return nil, err
+		}
+		if k != ch.kind {
+			return nil, fmt.Errorf("the source changed from %s to %s", ch.kind, k)
+		}
+		ch.mu.Lock()
+		ch.selected = sel
+		ch.mu.Unlock()
+		return sel, nil
+	}
+	return in
 }
 
 // wantsVideo reports whether a video selection asks for a picture at all.

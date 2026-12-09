@@ -280,6 +280,12 @@ H.264) works too when you supply the key.
   forever, and dedupes segments across refreshes with a bounded set, so a 24/7
   channel doesn't grow without limit. `-live-duration` sets a limit, and Ctrl-C
   stops the recording cleanly and muxes what you have.
+- A signed link that expires is renewed. IPTV panels and signed CDNs answer
+  the input URL with a redirect to a link that lives for seconds or minutes;
+  when a refresh is refused (401, 403, 404, 410), m314dl asks the input URL
+  for a new link and reads it in the same tick, so the recording or restream
+  carries on. A provider that refuses the new link as well is left alone for
+  a growing pause, 5 seconds up to a minute, before the next ask.
 - `-ad-keyword` skips ad segments by regex, on live refreshes too.
 
 ### Subtitles
@@ -645,8 +651,9 @@ line, which is for people:
 `source` is the input side: bytes pulled and the rate over the last ten
 seconds, requests that failed or came back 4xx/5xx over the last minute, how
 many times the input was replaced (`swaps`) and how many times the source had
-to be reopened (`restarts`: on-demand starts after the first plus raw TS
-reconnects). `output` is what viewers get: bytes and rate, distinct client
+to be reopened (`restarts`: on-demand starts after the first, raw TS
+reconnects, and new links asked for after a signed one expired). `output` is
+what viewers get: bytes and rate, distinct client
 addresses active in the last 30 seconds, and how old the newest published
 segment is, the stall signal. Each track reports its output media sequence
 (`seq`, monotonic for the channel's life and unaffected by a swap, which is how

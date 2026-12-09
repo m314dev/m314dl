@@ -535,40 +535,43 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		return errLiveEntry
 	}
 
+	// A restart loads the manifest again and takes the same streams by ID, so
+	// an interactive pick is never asked twice. An on-demand restream uses it
+	// for every start; a live recording or restream uses it when the source
+	// refuses a playlist link that expired.
+	var ids []string
+	for _, st := range selected {
+		ids = append(ids, st.ID)
+	}
+	resolve := func(ctx context.Context) ([]*manifest.Stream, error) {
+		m, k, err := source.LoadManifest(ctx, client, inputURL, logv)
+		if err != nil {
+			return nil, err
+		}
+		var sel []*manifest.Stream
+		for _, id := range ids {
+			found := false
+			for _, st := range m.Streams {
+				if st.ID == id {
+					sel, found = append(sel, st), true
+					break
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("stream %s is no longer in the manifest", id)
+			}
+		}
+		if _, err := expandSelected(ctx, client, k, sel, keys, logv); err != nil {
+			return nil, err
+		}
+		return sel, nil
+	}
+
 	// Restream mode: republish the stream over HTTP as live HLS instead of
 	// downloading it to a file.
 	if o.serve != "" {
 		if o.serveIdle != 0 && o.serveIdle < serve.MinIdle {
 			return fmt.Errorf("-serve-idle must be at least %s", serve.MinIdle)
-		}
-		// An on-demand restart loads the manifest again and takes the same
-		// streams by ID, so an interactive pick is never asked twice.
-		var ids []string
-		for _, st := range selected {
-			ids = append(ids, st.ID)
-		}
-		resolve := func(ctx context.Context) ([]*manifest.Stream, error) {
-			m, k, err := source.LoadManifest(ctx, client, inputURL, logv)
-			if err != nil {
-				return nil, err
-			}
-			var sel []*manifest.Stream
-			for _, id := range ids {
-				found := false
-				for _, st := range m.Streams {
-					if st.ID == id {
-						sel, found = append(sel, st), true
-						break
-					}
-				}
-				if !found {
-					return nil, fmt.Errorf("stream %s is no longer in the manifest", id)
-				}
-			}
-			if _, err := expandSelected(ctx, client, k, sel, keys, logv); err != nil {
-				return nil, err
-			}
-			return sel, nil
 		}
 		return serve.Run(ctx, serve.Options{Addr: o.serve, Format: o.serveFormat, Transcode: o.serveTranscode, FFmpegPath: o.ffmpegPath, SpoolDir: o.spoolDir, Idle: o.serveIdle},
 			client, kind, selected, resolve, keys, bbtsKey, threadCeiling, logv)
@@ -644,6 +647,8 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		}
 	}
 
+	in := source.NewLive(kind, client, keys, selected)
+	in.Reload = resolve
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(streamPar)
 	tDownload := time.Now()
@@ -654,9 +659,9 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 			stCfg.Threads = subWorkerCap
 		}
 		g.Go(func() error {
-			refresh := source.RefreshFunc(client, kind, r.st, logv)
-			if !r.st.Live {
-				refresh = nil
+			var refresh engine.RefreshFunc
+			if r.st.Live {
+				refresh = in.Refresh(r.st.ID, logv)
 			}
 			if err := engine.DownloadStream(gctx, stCfg, r.st, r.path, refresh); err != nil {
 				// Subtitles are optional. A broken track (Disney+ ships dummy
