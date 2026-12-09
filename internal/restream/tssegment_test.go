@@ -160,3 +160,67 @@ func TestTSSegmenterMarksGaps(t *testing.T) {
 		t.Errorf("after a timestamp jump: %d segments (had %d), flags %v", len(rec.segs), n, rec.infos[n:])
 	}
 }
+
+// A stream with B-frames hands its frames over in decode order, so the PTS
+// steps back on every B-frame. That is not a jump in time: nothing is cut
+// there, every frame is kept, and with a 10 s GOP the segments are 10 s.
+func TestTSSegmenterKeepsBFrames(t *testing.T) {
+	g := tstest.Gen{BFrames: true, GOP: 250} // 10 s GOP at 25 fps
+	rec := &recSink{}
+	s := NewTSSegmenter(rec, 6*time.Second, nil)
+	stream := g.Seconds(41)
+	for off := 0; off < len(stream); {
+		n := min(len(stream)-off, 188*5)
+		if err := s.Segment(engine.SegmentInfo{}, stream[off:off+n]); err != nil {
+			t.Fatal(err)
+		}
+		off += n
+	}
+	// keyframes at 1, 11, 21, 31 and 41 s: four closed segments of 10 s
+	if len(rec.segs) != 4 {
+		t.Fatalf("published %d segments, want 4", len(rec.segs))
+	}
+	frames := 0
+	for i, seg := range rec.segs {
+		if d := rec.infos[i].Duration; d != 10 {
+			t.Errorf("segment %d: %v s, want 10 (one GOP)", i, d)
+		}
+		if rec.infos[i].Discontinuity {
+			t.Errorf("segment %d: marked as a discontinuity; B-frame reordering is not a gap", i)
+		}
+		if p, _ := firstVideoStart(seg); p == nil || !tstest.Keyframe(p) {
+			t.Errorf("segment %d does not start on a keyframe", i)
+		}
+		for off := 0; off+188 <= len(seg); off += 188 {
+			if p := seg[off : off+188]; uint16(p[1]&0x1f)<<8|uint16(p[2]) == tstest.VideoPID && p[1]&0x40 != 0 {
+				frames++
+			}
+		}
+	}
+	if frames != 4*250 {
+		t.Errorf("%d video frames in four 10 s segments, want %d: frames were dropped", frames, 4*250)
+	}
+}
+
+// A keyframe with no random access flag and nothing decisive in its first
+// packet is still found: the judgement waits for the slice.
+func TestTSSegmenterFindsKeyframeWithoutFlag(t *testing.T) {
+	g := tstest.Gen{NoRAI: true, SEI: 400}
+	rec := &recSink{}
+	s := NewTSSegmenter(rec, 2*time.Second, nil)
+	if err := s.Segment(engine.SegmentInfo{}, g.Seconds(7)); err != nil {
+		t.Fatal(err)
+	}
+	// keyframes at 1, 3, 5, 7 s: three closed segments
+	if len(rec.segs) != 3 {
+		t.Fatalf("published %d segments, want 3", len(rec.segs))
+	}
+	// The IDR sits past the first packet here, so check by time: keyframes
+	// are the frames at 1, 3, 5 s.
+	for i, seg := range rec.segs {
+		p, _ := firstVideoStart(seg)
+		if pts, ok := pesPTS(p); p == nil || !ok || (pts-tstest.Ticks)%(2*tstest.Ticks) != 0 {
+			t.Errorf("segment %d does not start on a keyframe (PTS %d)", i, pts)
+		}
+	}
+}

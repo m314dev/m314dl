@@ -210,6 +210,7 @@ type Stats struct {
 	ID        string
 	Type      string
 	Published int64 // total segments published over the run (publish units for a TS fan-out)
+	Discs     int64 // segments that followed a gap in the source (a reconnect, a jump in time)
 	Window    int   // segments currently visible
 	Bitrate   int64 // bits/sec (declared or measured)
 	Bytes     int64 // bytes published over the run
@@ -244,7 +245,7 @@ func (p *Publisher) Stats() []Stats {
 		t.mu.RLock()
 		s := Stats{
 			ID: t.ID, Type: t.typ.String(),
-			Published: t.published, Window: len(t.segs), Bitrate: t.bitrateLocked(),
+			Published: t.published, Discs: t.discs, Window: len(t.segs), Bitrate: t.bitrateLocked(),
 			Bytes: t.bytes, Seq: t.seq - 1, Width: t.width, Height: t.height, TargetDur: t.targetDur,
 		}
 		if n := len(t.segs); n > 0 {
@@ -308,6 +309,7 @@ type Track struct {
 	seq         int64 // output media sequence of the next segment (only ever goes up; never reset)
 	nextStartMS int64 // running presentation time in ms for the next segment (DASH timeline)
 	published   int64 // total ever published (for stats)
+	discs       int64 // segments published after a gap (for stats)
 	bytes       int64 // total bytes ever published (for stats)
 	ended       bool
 
@@ -482,6 +484,9 @@ func (t *Track) Segment(info engine.SegmentInfo, data []byte) error {
 	t.byName[name] = seg
 	t.segs = append(t.segs, seg)
 	t.pendingDisc = false
+	if seg.disc {
+		t.discs++
+	}
 	t.seq++
 	t.nextStartMS += int64(math.Round(dur * 1000))
 	t.published++

@@ -641,10 +641,11 @@ type trackView struct {
 	Bitrate          int64   `json:"bitrate"`
 	Width            int     `json:"width,omitempty"`
 	Height           int     `json:"height,omitempty"`
-	Seq              int64   `json:"seq"`       // output media sequence of the newest segment; -1 before the first
-	Published        int64   `json:"published"` // segments over the run (publish units for a TS fan-out)
-	Window           int     `json:"window"`    // segments visible (viewers for a TS fan-out)
-	Realtime         float64 `json:"realtime"`  // media seconds per wall second; 0 unknown
+	Seq              int64   `json:"seq"`             // output media sequence of the newest segment; -1 before the first
+	Published        int64   `json:"published"`       // segments over the run (publish units for a TS fan-out)
+	Discontinuities  int64   `json:"discontinuities"` // segments that followed a gap in the source
+	Window           int     `json:"window"`          // segments visible (viewers for a TS fan-out)
+	Realtime         float64 `json:"realtime"`        // media seconds per wall second; 0 unknown
 	LastSegmentAgeMS int64   `json:"last_segment_age_ms"`
 
 	targetDur float64 // for health; not serialised

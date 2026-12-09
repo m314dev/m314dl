@@ -665,11 +665,12 @@ addresses active in the last 30 seconds, and how old the newest published
 segment is, the stall signal. Each track reports its output media sequence
 (`seq`, monotonic for the channel's life and unaffected by a swap, which is how
 a controller tells "still producing" from "restarted"), `realtime` (media
-seconds published per wall second: 1.0 keeps pace, under 1.0 falls behind) and
-its own segment age.
+seconds published per wall second: 1.0 keeps pace, under 1.0 falls behind),
+`discontinuities` (segments that followed a gap in the source: a reconnect, or
+a jump in its timestamps) and its own segment age.
 
 `health` folds that into one word: `ok`; `stalled` when the newest segment is
-older than three target durations (15 s for a raw TS pipe); `degraded` when it
+older than three target durations (15 s for a raw TS fan-out); `degraded` when it
 is still moving but realtime is under 0.9 or fetch errors exceed 10 a minute;
 `down` when nothing has come out for a minute while the source keeps failing,
 or a channel never published in its first minute, or it has failed or stopped;

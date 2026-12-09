@@ -224,7 +224,7 @@ func trackViews(stats []restream.Stats, now time.Time) []trackView {
 	for _, s := range stats {
 		out = append(out, trackView{
 			ID: s.ID, Type: s.Type, Bitrate: s.Bitrate, Width: s.Width, Height: s.Height,
-			Seq: s.Seq, Published: s.Published, Window: s.Window, Realtime: s.Realtime,
+			Seq: s.Seq, Published: s.Published, Discontinuities: s.Discs, Window: s.Window, Realtime: s.Realtime,
 			LastSegmentAgeMS: ageMS(s.LastAt, now), targetDur: s.TargetDur,
 		})
 	}

@@ -31,9 +31,18 @@ type TSSegmenter struct {
 	cc       ccRewriter
 	buf      []byte
 	startPTS int64 // PTS of the open segment's first frame; -1 when none is open
+	lastDTS  int64 // newest video decode time seen (its PTS when the PES has no DTS)
 	lastPTS  int64 // newest video PTS seen
 	disc     bool  // the next segment follows a gap
 	dropped  int64 // bytes thrown away waiting for a keyframe since the last cut
+
+	// A video PES is judged as it comes in: its first packets are held in
+	// pending until a slice or a parameter set says whether it starts a
+	// keyframe. Only then is it known whether the cut falls before it.
+	pending  []byte
+	pendPTS  int64
+	pendRAI  bool
+	pendSeen int // video packets of the pending PES looked at so far
 }
 
 // TSSegmentTarget is how long a segment cut from a raw TS source aims to be.
@@ -46,6 +55,17 @@ const TSSegmentTarget = 6 * time.Second
 // ponytail: 48 MiB is about 30 s of a 12 Mbps stream; a time cap by PTS would
 // be fairer if that ever matters.
 const tsSegmentMaxBytes = 48 << 20
+
+// tsJudgePackets is how many packets of a video PES are read before a frame
+// with no slice and no parameter set in them counts as not a keyframe. An
+// encoder puts the SPS and PPS, or the slice itself, within the first few
+// hundred bytes; a long SEI in front of them is the one thing this misses.
+const tsJudgePackets = 8
+
+// tsBackStep is how far the decode time may step back before it counts as a
+// new timeline. Frames of one GOP never go back; a jump past this is a
+// restart of the source's clock.
+const tsBackStep = ptsHz // one second
 
 func NewTSSegmenter(out engine.Sink, target time.Duration, logv func(string, ...any)) *TSSegmenter {
 	if logv == nil {
@@ -90,42 +110,91 @@ func (s *TSSegmenter) Segment(info engine.SegmentInfo, data []byte) error {
 				s.pmt, s.video, s.vtype = append(s.pmt[:0], p...), v, vt
 			}
 		case pid == s.video && s.video != 0 && start:
-			pts, ok := pesPTS(p)
+			pts, dts, ok := pesTimes(p)
 			if !ok {
 				break
 			}
-			if s.startPTS >= 0 {
+			if err := s.judge(false); err != nil { // the PES before this one ends here
+				return err
+			}
+			if s.startPTS >= 0 || len(s.pending) > 0 {
 				// Time ran backwards, or jumped far ahead: a new timeline.
-				if d := ptsDiff(pts, s.lastPTS); d < 0 || d > 10*ptsHz {
+				if d := ptsDiff(dts, s.lastDTS); d < -tsBackStep || d > 10*ptsHz {
 					if err := s.seam("the timestamps jumped"); err != nil {
 						return err
 					}
 				}
 			}
-			s.lastPTS = pts
-			if isKeyframe(p, s.vtype) {
-				if s.startPTS >= 0 && ptsDiff(pts, s.startPTS) >= s.target {
-					if err := s.emit(pts); err != nil {
-						return err
-					}
+			s.lastDTS, s.lastPTS = dts, pts
+			s.pendPTS, s.pendRAI, s.pendSeen = pts, hasRAI(p), 0
+		}
+		if len(s.pending) > 0 || (pid == s.video && start) {
+			// Inside a video PES whose kind is not settled yet.
+			s.pending = append(s.pending, p...)
+			if pid == s.video {
+				s.pendSeen++
+				if err := s.judge(s.pendSeen >= tsJudgePackets); err != nil {
+					return err
 				}
-				if s.startPTS < 0 {
-					s.open(pts)
-				}
+			}
+			continue
+		}
+		if err := s.take(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// judge settles the pending video PES once its bytes say whether it starts a
+// keyframe, or at the latest when force is set or the PES ended, then moves
+// it into the open segment, cutting first when it is a keyframe past the
+// target.
+func (s *TSSegmenter) judge(force bool) error {
+	if len(s.pending) == 0 {
+		return nil
+	}
+	key, known := s.pendRAI, s.pendRAI
+	if !known {
+		key, known = keyframeInPES(s.pending, s.video, s.vtype)
+	}
+	if !known && !force {
+		return nil
+	}
+	pend := s.pending
+	s.pending = nil
+	if key {
+		if s.startPTS >= 0 && ptsDiff(s.pendPTS, s.startPTS) >= s.target {
+			if err := s.emit(s.pendPTS); err != nil {
+				return err
 			}
 		}
 		if s.startPTS < 0 {
-			s.dropped += tsPacketSize
-			continue
+			s.open(s.pendPTS)
 		}
-		s.buf = append(s.buf, p...)
-		if len(s.buf) >= tsSegmentMaxBytes {
-			s.logv("live ts: no keyframe in %d MiB; cutting the segment anyway", len(s.buf)>>20)
-			if err := s.emit(s.lastPTS); err != nil {
-				return err
-			}
-			s.open(s.lastPTS)
+	}
+	for off := 0; off+tsPacketSize <= len(pend); off += tsPacketSize {
+		if err := s.take(pend[off : off+tsPacketSize]); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// take appends one settled packet to the open segment, or drops it while no
+// segment is open.
+func (s *TSSegmenter) take(p []byte) error {
+	if s.startPTS < 0 {
+		s.dropped += tsPacketSize
+		return nil
+	}
+	s.buf = append(s.buf, p...)
+	if len(s.buf) >= tsSegmentMaxBytes {
+		s.logv("live ts: no keyframe in %d MiB; cutting the segment anyway", len(s.buf)>>20)
+		if err := s.emit(s.lastPTS); err != nil {
+			return err
+		}
+		s.open(s.lastPTS)
 	}
 	return nil
 }
@@ -155,10 +224,11 @@ func (s *TSSegmenter) emit(endPTS int64) error {
 
 // seam closes the open segment at the gap. What it has is whole up to the
 // last frame seen, so it goes out with that length; a segment with no second
-// frame yet is dropped. The next segment waits for a keyframe and is marked
-// as a discontinuity.
+// frame yet is dropped, and so is a PES still being judged. The next segment
+// waits for a keyframe and is marked as a discontinuity.
 func (s *TSSegmenter) seam(why string) error {
 	s.logv("live ts: %s; the next segment starts a new timeline", why)
+	s.pending = nil
 	var err error
 	switch {
 	case s.startPTS < 0:
@@ -251,55 +321,95 @@ func section(p []byte, want byte) ([]byte, bool) {
 	return sec[:n], true
 }
 
-// pesPTS reads the PTS from the PES header a packet starts.
-func pesPTS(p []byte) (int64, bool) {
+// pesTimes reads the PTS, and the DTS when the PES carries one (else the
+// PTS again), from the PES header a packet starts.
+func pesTimes(p []byte) (pts, dts int64, ok bool) {
 	off := payloadStart(p)
 	if off+14 > tsPacketSize {
-		return 0, false
+		return 0, 0, false
 	}
 	h := p[off:]
 	if h[0] != 0 || h[1] != 0 || h[2] != 1 || h[6]&0xc0 != 0x80 || h[7]&0x80 == 0 {
-		return 0, false
+		return 0, 0, false
 	}
-	pts := int64(h[9]>>1&0x07)<<30 | int64(h[10])<<22 | int64(h[11]>>1&0x7f)<<15 | int64(h[12])<<7 | int64(h[13]>>1)
-	return pts, true
+	pts = stamp(h[9:14])
+	dts = pts
+	if h[7]&0x40 != 0 && off+19 <= tsPacketSize {
+		dts = stamp(h[14:19])
+	}
+	return pts, dts, true
 }
 
-// isKeyframe reports whether the PES a packet starts is a random access
-// point: the adaptation field says so, or the first NAL units in it are the
-// codec's parameter sets or an intra picture.
-func isKeyframe(p []byte, stype byte) bool {
-	if (p[3]>>4)&3 == 3 && p[4] > 0 && p[5]&0x40 != 0 {
-		return true // random_access_indicator
+// pesPTS reads the PTS from the PES header a packet starts.
+func pesPTS(p []byte) (int64, bool) {
+	pts, _, ok := pesTimes(p)
+	return pts, ok
+}
+
+// stamp decodes a 33-bit timestamp from its five marker-laced bytes.
+func stamp(b []byte) int64 {
+	return int64(b[0]>>1&0x07)<<30 | int64(b[1])<<22 | int64(b[2]>>1&0x7f)<<15 | int64(b[3])<<7 | int64(b[4]>>1)
+}
+
+// hasRAI reports whether a packet's adaptation field flags a random access
+// point.
+func hasRAI(p []byte) bool {
+	return (p[3]>>4)&3 == 3 && p[4] > 0 && p[5]&0x40 != 0
+}
+
+// keyframeInPES looks at the video payload of the packets held for one PES,
+// the first one's header skipped, and says whether the frame is a keyframe
+// once a NAL unit or picture header decides it: known is false while only
+// delimiters, SEI or filler have been seen.
+func keyframeInPES(pend []byte, video uint16, stype byte) (key, known bool) {
+	var es []byte
+	first := true
+	for off := 0; off+tsPacketSize <= len(pend); off += tsPacketSize {
+		p := pend[off : off+tsPacketSize]
+		if uint16(p[1]&0x1f)<<8|uint16(p[2]) != video {
+			continue
+		}
+		start := payloadStart(p)
+		if first {
+			first = false
+			if start+9 > tsPacketSize {
+				continue
+			}
+			start += 9 + int(p[start+8]) // past the PES header
+			if start > tsPacketSize {
+				continue
+			}
+		}
+		es = append(es, p[start:]...)
 	}
-	off := payloadStart(p)
-	if off+9 > tsPacketSize {
-		return false
-	}
-	es := p[off+9+int(p[off+8]):]
 	for i := 0; i+4 <= len(es); i++ {
 		if es[i] != 0 || es[i+1] != 0 || es[i+2] != 1 {
 			continue
 		}
 		b := es[i+3]
 		switch stype {
-		case 0x1b: // H.264: IDR slice, SPS, PPS
-			switch b & 0x1f {
-			case 5, 7, 8:
-				return true
+		case 0x1b: // H.264
+			switch t := b & 0x1f; {
+			case t == 5 || t == 7 || t == 8: // IDR slice, SPS, PPS
+				return true, true
+			case t >= 1 && t <= 4: // any other slice
+				return false, true
 			}
-		case 0x24: // HEVC: IRAP pictures, VPS, SPS, PPS
-			if t := (b >> 1) & 0x3f; (t >= 16 && t <= 21) || (t >= 32 && t <= 34) {
-				return true
+		case 0x24: // HEVC
+			switch t := (b >> 1) & 0x3f; {
+			case (t >= 16 && t <= 21) || (t >= 32 && t <= 34): // IRAP, VPS, SPS, PPS
+				return true, true
+			case t <= 9: // other slices
+				return false, true
 			}
-		case 0x01, 0x02: // MPEG video: sequence header, or an I picture
+		case 0x01, 0x02, 0x10: // MPEG video: sequence header, or a picture header
 			if b == 0xb3 {
-				return true
+				return true, true
 			}
-			if b == 0x00 && i+5 < len(es) && (es[i+5]>>3)&7 == 1 {
-				return true
+			if b == 0x00 && i+5 < len(es) {
+				return (es[i+5]>>3)&7 == 1, true
 			}
 		}
 	}
-	return false
+	return false, false
 }
