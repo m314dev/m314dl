@@ -44,6 +44,7 @@ type Options struct {
 	FFmpegPath string        // -ffmpeg
 	SpoolDir   string        // -spool-dir; "" means the current directory (see SpoolBase)
 	Idle       time.Duration // -serve-idle: release a live source after this long with no viewer; 0 = always on
+	DVR        bool          // -serve-dvr: list the source's whole DVR window, older segments fetched on demand
 }
 
 // MinIdle is the smallest idle period accepted. Below one playlist poll
@@ -112,6 +113,7 @@ type Job struct {
 	sink engine.Sink
 	tmp  string
 	pace bool
+	dvr  bool // show the source's DVR window through the track (see restream.Track.EnableDVR)
 }
 
 // Resolver loads the source again and returns the same selection of streams
@@ -148,6 +150,10 @@ func Run(ctx context.Context, o Options, client *httpx.Client, kind string,
 		return err
 	}
 	o.Format = format
+	if o.DVR && kind != "hls" {
+		logv("restream: no DVR window: the source is not HLS")
+		o.DVR = false
+	}
 	base, err := SpoolBase(o.SpoolDir)
 	if err != nil {
 		return err
@@ -277,6 +283,15 @@ func BuildOutputs(o Options, selected []*manifest.Stream, tmpDir string, logv fu
 		for i := range jobs {
 			if jobs[i].st.RawTS {
 				jobs[i].sink = restream.NewTSSegmenter(jobs[i].sink, restream.TSSegmentTarget, logv)
+			}
+			if o.DVR {
+				// A TS track of a live HLS source can show the source's own
+				// DVR window; an fMP4 one would need its decryptor per
+				// segment, and a raw pipe has no window to show.
+				tr, ok := jobs[i].sink.(*restream.Track)
+				if jobs[i].dvr = ok && jobs[i].st.Live && !tr.IsFMP4(); !jobs[i].dvr {
+					logv("restream: track %s: no DVR window; it needs TS segments from a live HLS source", jobs[i].st.ID)
+				}
 			}
 		}
 		return pub, restream.NewServer(pub).Handler(), "/live.m3u8", jobs, nil
@@ -446,6 +461,20 @@ func RunJobs(ctx context.Context, in *source.Live, jobs []Job, bbtsKey []byte, t
 			refresh := in.Refresh(j.st.ID, logv)
 			if !j.st.Live {
 				refresh = nil // finite source: publish it once, then finish
+			}
+			if tr, ok := j.sink.(*restream.Track); ok && j.dvr && refresh != nil {
+				// Every refresh hands the source's window to the track, which
+				// lists it and fetches from it on demand.
+				tr.EnableDVR(engine.NewFetcher(cfg).Fetch)
+				tr.SetBacklog(j.st.Segments)
+				base := refresh
+				refresh = func(ctx context.Context) (*manifest.Stream, error) {
+					cur, err := base(ctx)
+					if err == nil {
+						tr.SetBacklog(cur.Segments)
+					}
+					return cur, err
+				}
 			}
 			if err := engine.DownloadStream(gctx, cfg, j.st, j.tmp, refresh); err != nil {
 				return fmt.Errorf("track %s: %w", j.st.ID, err)

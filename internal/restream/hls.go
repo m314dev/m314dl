@@ -298,6 +298,8 @@ type Track struct {
 	pendingDisc  bool // the next segment starts a new run after a gap; mark it
 	initChangeOK bool // see Publisher.AllowInitChange
 	clock        *mediaClock
+	dvr          *dvr  // the source's DVR window shown through; nil when off
+	dvrFloor     int64 // lowest media sequence the playlist may show now (see backlogLocked)
 
 	mu          sync.RWMutex
 	init        []byte
@@ -320,6 +322,7 @@ type Track struct {
 type segment struct {
 	name    string
 	seq     int64
+	src     int64 // the source's own sequence number for it
 	dur     float64
 	startMS int64 // presentation start time in ms (DASH SegmentTimeline @t)
 	initIdx int   // index into Track.inits of the init this segment decodes with
@@ -435,6 +438,11 @@ func (t *Track) Segment(info engine.SegmentInfo, data []byte) error {
 	// Spooling before taking the lock keeps a multi-MB disk write from
 	// blocking playlist renders. It also means a segment is only listed once
 	// its file is complete, so the HTTP handler can never see a partial write.
+	if t.dvr != nil && t.published == 0 && t.seq == 0 && info.Seq > 0 {
+		// Number the output like the source, so the source's window listed
+		// ahead of the first segment counts down to the source's own numbers.
+		t.seq = info.Seq
+	}
 	name := fmt.Sprintf("%06d.%s", t.seq, t.segExt)
 	if !t.live {
 		if err := os.WriteFile(t.spoolPath(name), data, 0o644); err != nil {
@@ -459,7 +467,7 @@ func (t *Track) Segment(info engine.SegmentInfo, data []byte) error {
 
 	seg := &segment{
 		name: name,
-		seq:  t.seq, dur: dur, startMS: t.nextStartMS, disc: info.Discontinuity || t.pendingDisc,
+		seq:  t.seq, src: info.Seq, dur: dur, startMS: t.nextStartMS, disc: info.Discontinuity || t.pendingDisc,
 		initIdx: len(t.inits) - 1,
 		size:    int64(len(data)), at: time.Now(),
 	}
@@ -593,6 +601,7 @@ func (t *Track) mediaPlaylist() []byte {
 	}
 
 	visible := t.visibleLocked()
+	backlog := t.backlogLocked(visible)
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n")
 	// fMP4 output uses EXT-X-MAP, which requires version 6; plain TS is version 3.
@@ -618,7 +627,15 @@ func (t *Track) mediaPlaylist() []byte {
 	if len(visible) > 0 {
 		seq = visible[0].seq
 	}
-	fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", seq)
+	fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", seq-int64(len(backlog)))
+	// The source's window ahead of ours: segments fetched when asked for.
+	for i := range backlog {
+		s := &backlog[i]
+		if s.Discontinuity {
+			b.WriteString("#EXT-X-DISCONTINUITY\n")
+		}
+		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%s%d.%s\n", s.Duration, dvrPrefix, s.Seq, t.segExt)
+	}
 	// EXT-X-MAP names the init for the segments that follow it. It is written
 	// before the first segment and again wherever the init changes.
 	curInit := -1

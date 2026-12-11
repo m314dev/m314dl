@@ -425,6 +425,9 @@ m314dl -serve :8314 -serve-format hls http://example.com/channel.ts
 # serve live DASH (dash.js, Shaka, ExoPlayer)
 m314dl -serve :8314 -serve-format dash https://example.com/manifest.mpd
 # → http://localhost:8314/live.mpd
+
+# show the source's catch-up window too, so players get a seek bar
+m314dl -serve :8314 -serve-dvr https://example.com/live.m3u8
 ```
 
 Open `http://<host>:8314/live.m3u8` (HLS), `/live.ts` (MPEG-TS) or `/live.mpd`
@@ -450,6 +453,26 @@ for fMP4 or TS, `EXT-X-MAP` for fMP4, and measured `BANDWIDTH`, `CODECS` and
 `RESOLUTION` in the master playlist. A finite (VOD) source is served as a
 growing VOD you can seek in: segments spool to disk so RAM stays flat, the whole
 timeline is scrubbable, and `EXT-X-ENDLIST` appears when it completes.
+
+#### The source's DVR window
+
+A live source often lists far more than its live edge: an IPTV channel may
+offer two hours of catch-up. By default the restream shows the live window
+alone, so players show no seek bar. With `-serve-dvr` (worker: `"dvr": true`)
+the media playlist lists the source's whole window ahead of the segments held
+in memory, as `dvr-<sequence>.ts`, and the media sequence runs on from the
+source's numbering into m314dl's own. Players then show a seek bar as long as
+the source's window and let the viewer pause and rewind.
+
+Nothing of that window is stored. RAM holds the segment list, not the media:
+a segment outside the live window is fetched from the source and decrypted
+when a viewer asks for it, and the last few fetched are kept for the next
+viewer. One such fetch runs at a time per track, so a viewer scrubbing
+through the window cannot flood a throttled source. The source URLs come from
+the latest playlist refresh, so signed links stay fresh. This is for live HLS
+sources with TS segments: an fMP4 track would need its decryptor for every
+old segment, and a raw TS pipe has no window to show. Other tracks of the
+same channel carry on without a window, with a line in the log.
 
 ### MPEG-TS output
 
@@ -549,6 +572,7 @@ curl -H 'Authorization: Bearer mytoken' -X POST http://server:7001/api/channels 
        "headers":{"Referer":"https://…"},"idle":"30s"}'
 
 # ts / dash channels the same way (format: "ts" | "dash")
+# add "dvr":true to list the source's whole catch-up window (hls output, TS segments)
 # list / inspect / stop
 curl -H 'Authorization: Bearer mytoken' http://server:7001/api/channels
 curl -H 'Authorization: Bearer mytoken' http://server:7001/api/channels/news

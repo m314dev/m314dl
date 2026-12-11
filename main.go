@@ -96,6 +96,7 @@ type options struct {
 	serveFormat      string
 	serveTranscode   string
 	serveIdle        time.Duration
+	serveDVR         bool
 	workerIdle       time.Duration
 	spoolDir         string
 	worker           string
@@ -164,7 +165,7 @@ func printUsage(w io.Writer) {
 		{"sub-external", ""}, {"ffmpeg", "PATH"},
 	})
 	printUsageSection(w, "Restream a selected presentation", []helpOption{
-		{"serve", "ADDRESS"}, {"serve-format", "hls|ts|dash"},
+		{"serve", "ADDRESS"}, {"serve-format", "hls|ts|dash"}, {"serve-dvr", ""},
 		{"serve-transcode", "FFMPEG_ARGS"}, {"spool-dir", "DIR"},
 	})
 	printUsageSection(w, "Run as a server", []helpOption{
@@ -245,6 +246,7 @@ func run() error {
 	// for a raw live MPEG-TS source, whose only output is ts.
 	flag.StringVar(&o.serveFormat, "serve-format", "", "restream output: hls (/live.m3u8), ts (continuous MPEG-TS at /live.ts), or dash (/live.mpd; needs an fMP4 source) (default hls; ts for a raw MPEG-TS source)")
 	flag.StringVar(&o.serveTranscode, "serve-transcode", "", "restream ts remux: ffmpeg output codec args to transcode instead of copy, e.g. '-c:v libx264 -preset veryfast -c:a aac' (implies the ffmpeg remux path)")
+	flag.BoolVar(&o.serveDVR, "serve-dvr", false, "restream hls: list the source's whole DVR window so players show a seek bar; a segment outside the live window is fetched from the source when a viewer asks for it (live HLS sources with TS segments)")
 	flag.DurationVar(&o.serveIdle, "serve-idle", 0, "restream: on demand; start the live source with the first viewer and release it after this long with no viewer (e.g. 30s; 0 = always on, minimum 5s)")
 	flag.DurationVar(&o.workerIdle, "worker-idle", 0, "-worker: default on-demand idle period for channels that do not set \"idle\" (0 = always on)")
 	flag.StringVar(&o.spoolDir, "spool-dir", "", "restream (-serve/-worker): directory for spooled segments and temp part files (default: current directory). Must be real disk — a seekable VOD spools the whole asset here, and /tmp is usually RAM-backed tmpfs on Linux")
@@ -573,7 +575,7 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		if o.serveIdle != 0 && o.serveIdle < serve.MinIdle {
 			return fmt.Errorf("-serve-idle must be at least %s", serve.MinIdle)
 		}
-		return serve.Run(ctx, serve.Options{Addr: o.serve, Format: o.serveFormat, Transcode: o.serveTranscode, FFmpegPath: o.ffmpegPath, SpoolDir: o.spoolDir, Idle: o.serveIdle},
+		return serve.Run(ctx, serve.Options{Addr: o.serve, Format: o.serveFormat, Transcode: o.serveTranscode, FFmpegPath: o.ffmpegPath, SpoolDir: o.spoolDir, Idle: o.serveIdle, DVR: o.serveDVR},
 			client, kind, selected, resolve, keys, bbtsKey, threadCeiling, logv)
 	}
 
@@ -892,7 +894,7 @@ func (j job) serveLiveTS(ctx context.Context, inputURL string, master *manifest.
 		}
 		return []*manifest.Stream{source.LiveTSTrack(m)}, nil
 	}
-	return serve.Run(ctx, serve.Options{Addr: o.serve, Format: o.serveFormat, Transcode: o.serveTranscode, FFmpegPath: o.ffmpegPath, SpoolDir: o.spoolDir, Idle: o.serveIdle},
+	return serve.Run(ctx, serve.Options{Addr: o.serve, Format: o.serveFormat, Transcode: o.serveTranscode, FFmpegPath: o.ffmpegPath, SpoolDir: o.spoolDir, Idle: o.serveIdle, DVR: o.serveDVR},
 		j.client, source.LiveTSKind, []*manifest.Stream{source.LiveTSTrack(master)}, resolve, nil, nil, j.threads, j.logv)
 }
 

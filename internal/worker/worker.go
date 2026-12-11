@@ -227,6 +227,7 @@ type channelReq struct {
 	SS        string            `json:"ss"`
 	Transcode string            `json:"transcode"` // ts remux: ffmpeg output args
 	Idle      string            `json:"idle"`      // on demand: release the source after this long with no viewer, e.g. "30s" (default -worker-idle; "0" = always on)
+	DVR       bool              `json:"dvr"`       // hls output of a live HLS source with TS segments: list the source's whole DVR window, older segments fetched on demand
 }
 
 func (w *workerServer) apiStart(rw http.ResponseWriter, r *http.Request) {
@@ -434,7 +435,7 @@ func (w *workerServer) startChannel(req channelReq) (*channel, error) {
 		cancel()
 		return nil, err
 	}
-	o := serve.Options{Format: req.Format, Transcode: req.Transcode, FFmpegPath: w.ffmpegPath}
+	o := serve.Options{Format: req.Format, Transcode: req.Transcode, FFmpegPath: w.ffmpegPath, DVR: req.DVR && kind == "hls"}
 
 	ch := &channel{
 		id: req.ID, format: normFormat(req.Format), kind: kind, logv: w.logv, client: client, ve: ve, ae: ae, se: se,

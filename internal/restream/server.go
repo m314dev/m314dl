@@ -2,6 +2,7 @@ package restream
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -111,6 +112,24 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		cors(w)
 		w.Header().Set("Content-Type", "video/mp4")
 		http.ServeContent(w, r, name, modtime, bytes.NewReader(data))
+		return
+	}
+	if strings.HasPrefix(name, dvrPrefix) {
+		// A segment of the source's DVR window that the track does not hold:
+		// fetched from the source now. The error is not shown, it carries the
+		// source URL.
+		data, err := t.dvrSegment(r.Context(), name)
+		switch {
+		case errors.Is(err, errNoSegment):
+			http.NotFound(w, r)
+			return
+		case err != nil:
+			http.Error(w, "the source did not hand the segment over", http.StatusBadGateway)
+			return
+		}
+		cors(w)
+		w.Header().Set("Content-Type", segmentMIME(name))
+		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 		return
 	}
 	data, path, modtime, ok := t.segmentByName(name)
