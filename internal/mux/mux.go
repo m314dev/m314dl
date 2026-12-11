@@ -127,6 +127,11 @@ func muxArgs(inputs []Input, outPath string, dropCorrupt bool) []string {
 		if dropCorrupt {
 			args = append(args, "-fflags", "+discardcorrupt")
 		}
+		if strings.HasPrefix(in.Path, "tcp://") {
+			// A streamed input is read on its own thread; a deep queue keeps a
+			// track that is ahead from stalling on one that is behind.
+			args = append(args, "-thread_queue_size", "4096")
+		}
 		args = append(args, "-i", in.Path)
 	}
 	haveAudioInput := false

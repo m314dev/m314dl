@@ -132,32 +132,55 @@ still a great pick.
 ## Benchmarks
 
 Wall-clock time to download, decrypt and mux a 5-minute 1080p stream (about
-150 MB, 75 segments per track), served from localhost with a simulated 50 ms CDN
-round trip. Best of 3, and every output was checked to be full length (155 MB).
-Lower is better.
+155 MB, 75 segments per track), served from localhost with a simulated 50 ms CDN
+round trip. Best of 11 runs on a Windows Server 2022 machine (Core i9-9900K, 8
+cores, 128 GB), all three tools at 16 threads, and every output was checked
+with ffprobe to be the full length. Lower is better. m314dl v0.3.27, vsd 0.5.0,
+N_m3u8DL-RE 0.6.0 (beta build of June 2026).
 
-<img src="docs/bench.svg" width="100%" alt="Grouped bar chart of the five benchmark cases: m314dl takes 0.91 to 0.99 seconds in every case, vsd 1.60 to 1.95 seconds, N_m3u8DL-RE 1.08 to 2.69 seconds, slowest on DASH CENC">
+<img src="docs/bench.svg" width="100%" alt="Grouped bar chart of the five benchmark cases: m314dl takes 0.48 to 0.53 seconds, vsd 1.07 to 1.52 seconds, N_m3u8DL-RE 0.75 to 1.92 seconds, slowest on DASH CENC">
 
 | Case | **m314dl** | vsd 0.5.0 | N_m3u8DL-RE 0.6.0 |
 |---|---|---|---|
-| HLS TS (VOD) | **0.95 s** | 1.60 s | 1.12 s |
-| HLS fMP4 (VOD) | **0.96 s** | 1.62 s | 1.08 s |
-| DASH clear (VOD) | **0.91 s** | 1.85 s | 1.45 s |
-| DASH CENC (AES-CTR) | **0.98 s** | 1.95 s | 2.69 s |
-| DASH cbcs (AES-CBC pattern) | **0.99 s** | 1.88 s | 1.82 s |
+| HLS TS (VOD) | **0.50 s** | 1.07 s | 0.79 s |
+| HLS fMP4 (VOD) | **0.53 s** | 1.13 s | 0.75 s |
+| DASH clear (VOD) | **0.48 s** | 1.47 s | 1.08 s |
+| DASH CENC (AES-CTR) | **0.50 s** | 1.51 s | 1.92 s |
+| DASH cbcs (AES-CBC pattern) | **0.50 s** | 1.52 s | 1.44 s |
 
-Encryption adds about 0.07 s to m314dl's time. Each segment is decrypted in
-memory as it arrives, overlapping the next fetch, and never touches disk. The
-other two pay a second or more for the same content: N_m3u8DL-RE runs
-`mp4decrypt` over the merged file afterwards (see
-[How decryption works](#how-decryption-works)), and vsd downloads the streams
-one at a time.
+m314dl finishes in about half a second whatever the packaging, 0.3 s ahead
+of N_m3u8DL-RE on clear content and 1 to 1.4 s ahead on encrypted DASH. The
+download itself takes 0.3 s on this corpus, 75 segments at 16 in flight over
+a 50 ms round trip, and that is close to the floor the latency sets. What the
+rest of the time goes to is where the tools differ. m314dl muxes while it
+downloads: ffmpeg starts first and takes the tracks over loopback as the
+segments commit, so when the last one lands the file is written up to it and
+only the trailer is left. It downloads the video and audio tracks at the same
+time, decrypts each segment in memory as it arrives, and fetches the init
+segment alongside the first media segments. N_m3u8DL-RE runs `mp4decrypt`
+over the merged file afterwards (see
+[How decryption works](#how-decryption-works)) and pays 0.9 s for it on CENC
+and 0.4 s on cbcs.
 
-With no `-t` flag, m314dl tunes the number of requests in flight to the network
-(AIMD, 4 to 64) and backs off from rate-limited servers, honoring `Retry-After`.
-That hides the round-trip time without a thread count to guess. `-t N` uses
-exactly N and holds it, like `--thread-count`, backing off only under real
-rate limiting and then climbing straight back.
+The same three tools on a real stream over the Internet, the public Mux test
+stream (Big Buck Bunny, 10 minutes, 1080p, 466 MB) on a 1 Gbit/s server line:
+
+<img src="docs/bench-public.svg" width="100%" alt="Bar chart of one case: m314dl 4.83 seconds, vsd 6.82 seconds, N_m3u8DL-RE 5.74 seconds">
+
+| Case | **m314dl** | vsd 0.5.0 | N_m3u8DL-RE 0.6.0 |
+|---|---|---|---|
+| Public HLS TS, 1080p, 10 min | **4.83 s** | 6.82 s | 5.74 s |
+
+Here the CDN sets the pace and every tool is bound by the network for most of
+its run; m314dl's output is already written when the last byte arrives. That
+is the point of the local server above: on a real line the numbers mostly
+measure the connection, and what the tools differ in is how well they hide
+per-request latency, which the 50 ms round trip makes visible.
+
+m314dl keeps 16 requests in flight by default and holds that, like
+`--thread-count`, backing off only under real rate limiting and then climbing
+straight back. `-t N` sets another count; `-t 0` lets it tune the number to
+the network instead (AIMD, 4 to 64).
 
 The corpus generator, the throttling server and the exact commands are in
 [`bench/`](bench/). Run them on your own hardware rather than trusting a table
@@ -253,18 +276,28 @@ H.264) works too when you supply the key.
   output directory never fills with part files. `-temp-dir DIR` puts the folder
   under DIR instead (a scratch disk, say); its name then carries a hash of the
   output path, so same-named outputs in different directories don't share one.
-- Without `-t`, requests in flight tune themselves to the network (AIMD, 4 to
-  64) and back off on 429 and 5xx, honoring `Retry-After`. `-t N` pins exactly N
-  and still backs off on rate limits.
+- 16 requests in flight by default, backing off on 429 and 5xx and honoring
+  `Retry-After`. `-t N` pins another count; `-t 0` tunes the number to the
+  network instead (AIMD, 4 to 64).
+- The selected tracks download at the same time, each with its own requests
+  in flight; `-mt=false` takes them one after the other.
+- The mux runs while the download does. ffmpeg starts first and takes each
+  track over a loopback connection as its segments commit, so the output is
+  written up to the last segment the moment it lands and only the trailer is
+  left. The raw stream files are still written beside it: if ffmpeg fails on
+  the way, the run muxes from them afterwards. Subtitles are converted after
+  the download, so a run that muxes them in keeps the mux for the end, as does
+  a resumed download.
 - Every request in flight gets its own TCP connection over HTTP/1.1. If a CDN
   offers HTTP/2, Go multiplexes all concurrent segments onto one connection,
   and a single flow can't fill a real network's pipe because RTT and packet loss
   cap it. N_m3u8DL-RE, aria2 and yt-dlp open many connections for the same
   reason.
 - Resume works after a hard kill as well as a clean exit. Segments stream to
-  part files with HTTP byte-range resume and the checkpoint is written on every
-  commit, so an interrupted VOD download continues byte-exact and loses at most
-  the segment it was writing. A failed segment is never silently skipped.
+  part files with HTTP byte-range resume and the checkpoint is written every
+  quarter second, so an interrupted VOD download continues byte-exact and loses
+  at most the segments of that moment. A failed segment is never silently
+  skipped.
 - Retries use exponential backoff with jitter and also cover failures halfway
   through a response body. They look at the status: 404 fails fast, 5xx and 429
   retry.

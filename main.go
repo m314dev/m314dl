@@ -204,8 +204,8 @@ func usageDefault(f *flag.Flag) string {
 func run() error {
 	var o options
 	flag.StringVar(&o.output, "o", "", "output file (extension selects container; default from URL, .mp4). Direct file: used as given, default the server's/URL's filename. M3U playlist: output directory")
-	flag.IntVar(&o.threads, "t", 0, "concurrent segment downloads per stream (direct file: parallel connections) — a fixed count, held (backs off only on rate limits, then climbs back). Omit to auto-tune (up to 64)")
-	flag.BoolVar(&o.multiTracks, "mt", false, "download selected tracks concurrently (default: one track at a time)")
+	flag.IntVar(&o.threads, "t", 16, "concurrent segment downloads per stream (direct file: parallel connections), held (backs off only on rate limits, then climbs back); 0 auto-tunes from 4 up to 64 instead")
+	flag.BoolVar(&o.multiTracks, "mt", true, "download the selected tracks concurrently; -mt=false takes them one at a time")
 	flag.Var(&o.headers, "H", "custom header 'Key: Value' (repeatable)")
 	flag.StringVar(&o.curl, "curl", "", "take the URL and headers from a copy-as-curl command: a file path, '-' for stdin, or the command itself. For a browser copy-as-curl use a file or stdin — its quotes break an inline shell argument. -H overrides its headers")
 	flag.BoolVar(&o.noUpdateCheck, "no-update-check", false, "don't check GitHub for a newer release (also M314DL_NO_UPDATE_CHECK=1)")
@@ -298,13 +298,9 @@ func run() error {
 		}
 		return worker.ServeWorker(o.worker, o.workerSecret, o.workerMediaKey, o.workerMaxChan, o.ffmpegPath, o.spoolDir, version, o.workerIdle, logv)
 	}
-	// Concurrency adapts on its own unless the user set -t by hand.
-	tPinned := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "t" {
-			tPinned = true
-		}
-	})
+	// A fixed count of requests in flight, 16 unless -t says otherwise; -t 0
+	// lets the concurrency adapt on its own.
+	tPinned := o.threads > 0
 	// -curl: take the URL and headers from a pasted copy-as-curl command. A URL
 	// given on the command line still wins, and -H (handled below) still
 	// overrides the headers from the curl command.
@@ -389,7 +385,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	threadCeiling := 0 // 0 means auto-tune (no -t given)
+	threadCeiling := 0 // 0 means auto-tune (-t 0)
 	if tPinned {
 		threadCeiling = o.threads
 	}
@@ -437,11 +433,14 @@ func (j job) progress(live bool) (prog *engine.Progress, stop func()) {
 		return j.prog, func() {}
 	}
 	prog = engine.NewProgress(live, j.o.progressInterval)
-	done := make(chan struct{})
-	go prog.Render(done)
+	done, rendered := make(chan struct{}), make(chan struct{})
+	go func() {
+		prog.Render(done)
+		close(rendered)
+	}()
 	return prog, func() {
 		close(done)
-		time.Sleep(50 * time.Millisecond) // give the renderer time to print the final line
+		<-rendered // the final line is printed
 	}
 }
 
@@ -649,6 +648,33 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		}
 	}
 
+	// Mux while downloading: ffmpeg starts now and takes the tracks over
+	// loopback as their segments commit, so the mux is all but done when the
+	// download is. It needs every track running at once, or a track that
+	// waits its turn would hold ffmpeg, and the one ahead of it, until it
+	// starts. Subtitles are converted after the download, a resume has
+	// already written part of the output, and a live recording is open
+	// ended; those keep the mux for the end.
+	var streamer *mux.Streamer
+	streamable := !o.noMux && streamPar >= len(results) && !live
+	for _, r := range results {
+		if r.st.Type == manifest.Subtitles || engine.Resuming(r.path) || engine.WholeFile(r.st) {
+			streamable = false
+		}
+	}
+	if streamable {
+		var plan []mux.Input
+		for _, r := range results {
+			plan = append(plan, mux.Input{Path: r.path, Type: r.st.Type, Language: r.st.Language,
+				Name: r.st.Name, Default: r.st.Default, Codecs: r.st.Codecs})
+		}
+		if s, err := mux.StartStream(ffmpeg, plan, outPath); err != nil {
+			logv("mux: not streaming (%v); muxing after the download", err)
+		} else {
+			streamer = s
+		}
+	}
+
 	in := source.NewLive(kind, client, keys, selected)
 	in.Reload = resolve
 	g, gctx := errgroup.WithContext(ctx)
@@ -659,6 +685,9 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		stCfg := cfg // a copy per stream (Client and Progress pointers are shared)
 		if r.st.Type == manifest.Subtitles && (stCfg.Threads == 0 || stCfg.Threads > subWorkerCap) {
 			stCfg.Threads = subWorkerCap
+		}
+		if streamer != nil {
+			stCfg.Tee = streamer.Writer(i)
 		}
 		g.Go(func() error {
 			var refresh engine.RefreshFunc
@@ -686,6 +715,9 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 	tFinalize := time.Now()
 	stopProg()
 	if err != nil {
+		if streamer != nil {
+			streamer.Abort()
+		}
 		return err
 	}
 
@@ -770,15 +802,26 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 	}
 
 	tMux := time.Now()
-	muxWarning, err := mux.Mux(ffmpeg, muxInputs, outPath)
-	if err != nil {
-		j.warn("mux failed; raw stream files kept in %s", tempDir)
-		return err
+	muxed := false
+	if streamer != nil {
+		if err := streamer.Finish(); err != nil {
+			logv("mux: the streamed mux failed (%v); muxing from the raw files", err)
+		} else {
+			muxed = true
+			logv("phase mux: %s (%d inputs, streamed)", time.Since(tMux).Round(time.Millisecond), len(muxInputs))
+		}
 	}
-	if muxWarning != "" {
-		j.warn("%s", muxWarning)
+	if !muxed {
+		muxWarning, err := mux.Mux(ffmpeg, muxInputs, outPath)
+		if err != nil {
+			j.warn("mux failed; raw stream files kept in %s", tempDir)
+			return err
+		}
+		if muxWarning != "" {
+			j.warn("%s", muxWarning)
+		}
+		logv("phase mux: %s (%d inputs)", time.Since(tMux).Round(time.Millisecond), len(muxInputs))
 	}
-	logv("phase mux: %s (%d inputs)", time.Since(tMux).Round(time.Millisecond), len(muxInputs))
 	if !o.keepTemp {
 		var temporary []string
 		for _, in := range muxInputs {

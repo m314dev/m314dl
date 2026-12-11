@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1095" height="216" viewBox="0 0 1095 216" font-family="SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
+<rect width="1095" height="216" rx="8" fill="#1a1b26"/>
+<text x="18" y="30" font-size="15" fill="#c0caf5">A public 10-minute 1080p HLS stream (466 MB) over a 1 Gbit/s line. Seconds, lower is better.</text>
+<rect x="18" y="48" width="12" height="12" rx="3" fill="#338ced"/><text x="36" y="59" fill="#c0caf5">m314dl</text>
+<rect x="104.8" y="48" width="12" height="12" rx="3" fill="#9887ef"/><text x="122.8" y="59" fill="#c0caf5">vsd 0.5.0</text>
+<rect x="215.0" y="48" width="12" height="12" rx="3" fill="#d28e05"/><text x="233.0" y="59" fill="#c0caf5">N_m3u8DL-RE 0.6.0</text>
+<line x1="348.1" y1="86" x2="348.1" y2="154" stroke="#2a2e42"/><text x="348.1" y="172" text-anchor="middle" fill="#565f89">1s</text>
+<line x1="446.2" y1="86" x2="446.2" y2="154" stroke="#2a2e42"/><text x="446.2" y="172" text-anchor="middle" fill="#565f89">2s</text>
+<line x1="544.4" y1="86" x2="544.4" y2="154" stroke="#2a2e42"/><text x="544.4" y="172" text-anchor="middle" fill="#565f89">3s</text>
+<line x1="642.5" y1="86" x2="642.5" y2="154" stroke="#2a2e42"/><text x="642.5" y="172" text-anchor="middle" fill="#565f89">4s</text>
+<line x1="740.6" y1="86" x2="740.6" y2="154" stroke="#2a2e42"/><text x="740.6" y="172" text-anchor="middle" fill="#565f89">5s</text>
+<line x1="838.8" y1="86" x2="838.8" y2="154" stroke="#2a2e42"/><text x="838.8" y="172" text-anchor="middle" fill="#565f89">6s</text>
+<line x1="936.9" y1="86" x2="936.9" y2="154" stroke="#2a2e42"/><text x="936.9" y="172" text-anchor="middle" fill="#565f89">7s</text>
+<line x1="1035.0" y1="86" x2="1035.0" y2="154" stroke="#2a2e42"/><text x="1035.0" y="172" text-anchor="middle" fill="#565f89">8s</text>
+<text x="236" y="120" text-anchor="end" fill="#c0caf5">Public HLS TS (VOD)</text>
+<path d="M250,92 h473.9 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-473.9 z" fill="#338ced"/><text x="735.9" y="103" fill="#c0caf5" font-weight="700">4.83 s</text>
+<path d="M250,108 h669.2 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-669.2 z" fill="#9887ef"/><text x="931.2" y="119" fill="#c0caf5">6.82 s</text>
+<path d="M250,124 h563.2 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-563.2 z" fill="#d28e05"/><text x="825.2" y="135" fill="#c0caf5">5.74 s</text>
+<text x="1077" y="194" text-anchor="end" fill="#565f89">best of 5 · bench.ps1 -Case public</text></svg>

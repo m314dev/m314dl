@@ -39,6 +39,18 @@ go run ./server -root fixtures -port 8090 -latency 50ms &
 
 # 4. run the suite (point at your competitor binaries)
 M314=../m314dl VSD=$(which vsd) RE=$(which N_m3u8DL-RE) RUNS=4 ./bench.sh all
+
+# 5. optionally, a real stream over the Internet (any public VOD media playlist;
+#    the default is the Mux test stream). The line, not the tool, sets the time.
+PUBLIC=https://… ./bench.sh public
+```
+
+On Windows, `bench.ps1` is the same suite in PowerShell; it can start the
+latency server itself, and `gen-fixtures.sh` runs under Git Bash:
+
+```powershell
+.\bench.ps1 -Case all -Runs 11 -ServerExe .\bench-server.exe -Fixtures .\fixtures
+.\bench.ps1 -Case public -Runs 5
 ```
 
 Each case runs `RUNS` times and reports the best wall-clock (standard best-of-N
@@ -50,7 +62,11 @@ than counted as fast.
 
 - **Fair flags:** all tools get `-t/--thread-count 16` and mux to MP4 via
   ffmpeg. Competitor invocations are in `bench.sh` — inspect and adjust freely.
-- **Warm cache:** fixtures are served from RAM, so disk isn't a variable.
+- **Warm cache:** the page cache holds the fixtures after the first run, so
+  disk isn't a variable.
+- **Quiet machine:** a build or a browser in the background moves the numbers
+  by half a second on a two-core laptop. Check the load average first and
+  take the best of more runs when in doubt.
 - **Correctness is separate:** decryption is proven byte-exact against
   `mp4decrypt` and by hermetic round-trip in `internal/mp4` tests
   (`go test ./internal/mp4/`), not asserted by this timing harness.

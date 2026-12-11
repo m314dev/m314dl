@@ -49,6 +49,9 @@ type Config struct {
 	// output. A stream's output already sits in its download's temp folder, so
 	// this matters for a plain file, whose output is the finished file itself.
 	PartDir string
+	// Tee, when set, gets every committed segment right after it is written
+	// to the output file, in order: a mux that runs while the download does.
+	Tee io.Writer
 	// Verbatim commits segment bytes exactly as received: no fake-image-header
 	// strip, no decryption. A plain file's chunks are its own bytes. A PNG, or
 	// a chunk that happens to start with 0xFFD8, must not be "de-obfuscated".
@@ -136,40 +139,35 @@ func DownloadStream(ctx context.Context, cfg Config, st *manifest.Stream, outPat
 	// the manifest's word has its encrypted samples copied straight through,
 	// which reaches the player as a black picture with working audio, and no
 	// error is raised anywhere along the way.
-	var dec *cencDecryptor
-	var trackID uint32 // the init's sole track; fragments are retagged to it
-	switch {
-	case st.Init != nil && st.Init.URL != "":
-		// fMP4, including fMP4 SAMPLE-AES (which is the cbcs scheme of CENC).
-		// The init segment's tenc and schm boxes name the scheme, and the CENC
-		// path handles it.
-		initSeg, err := fetchInit(ctx, cfg, st)
-		if err != nil {
+	// An fMP4 stream, including fMP4 SAMPLE-AES (the cbcs scheme of CENC),
+	// has its init segment's tenc and schm boxes name the scheme. The init is
+	// fetched while the first segments download, and the writer waits for it
+	// before the first commit, so its round trip costs nothing.
+	init := &initInfo{done: make(chan struct{})}
+	needInit := st.Init != nil && st.Init.URL != ""
+	if !needInit {
+		if streamIsCENC(st) {
+			return fmt.Errorf("stream %s is CENC/DRM-protected; supply the content key with -key KID:KEY", st.ID)
+		}
+		// Transport-stream SAMPLE-AES (no init) needs a content key up front,
+		// like CENC. Fail fast with a clear message instead of downloading
+		// every segment and only then failing to decrypt.
+		if err := sampleAESKeyKnown(cfg, st); err != nil {
 			return err
 		}
-		d, err := newCencDecryptor(ctx, cfg, st, initSeg)
-		if err != nil {
-			return err
-		}
-		dec = d // nil when the init shows the stream is not encrypted
-		trackID = mp4.SoleTrackID(initSeg)
-	case streamIsCENC(st):
-		return fmt.Errorf("stream %s is CENC/DRM-protected; supply the content key with -key KID:KEY", st.ID)
-	}
-
-	// Transport-stream SAMPLE-AES (no init) needs a content key up front, like
-	// CENC. Fail fast with a clear message instead of downloading every segment
-	// and only then failing to decrypt.
-	if dec == nil {
-		if k := firstSampleAESKey(st); k != nil && !fetchableKeyURI(k.URI) && resolveKey(cfg.Keys.Map(), k.KID) == nil {
-			return fmt.Errorf("stream %s uses SAMPLE-AES encryption; supply the content key with -key <hex-key>", st.ID)
-		}
+		close(init.done)
 	}
 
 	// A stream with a single segment (SegmentBase or a plain file) streams
 	// straight to disk. Restreaming skips this path because a sink needs
 	// segment boundaries, and this path produces one blob.
 	if cfg.Sink == nil && !st.Live && len(st.Segments) == 1 && st.Segments[0].Key == nil && st.Segments[0].Range == nil {
+		if needInit {
+			// The init has the final say on encryption, before any download.
+			if _, _, err := init.load(ctx, cfg, st); err != nil {
+				return err
+			}
+		}
 		if err := downloadSingleFile(ctx, cfg, st, outPath); err != nil {
 			return err
 		}
@@ -202,6 +200,13 @@ func DownloadStream(ctx context.Context, cfg Config, st *manifest.Stream, outPat
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if needInit {
+		go func() {
+			if _, _, err := init.load(ctx, cfg, st); err != nil {
+				cancel()
+			}
+		}()
+	}
 
 	// Adaptive concurrency: start `ceiling` workers, gated by a limiter that the
 	// controller resizes. With -t the ceiling is that count and the controller
@@ -237,9 +242,9 @@ func DownloadStream(ctx context.Context, cfg Config, st *manifest.Stream, outPat
 	go func() {
 		var err error
 		if cfg.Sink != nil {
-			err = sinkWriter(ctx, cfg, st.Live, outPath, state, kc, dec, trackID, results)
+			err = sinkWriter(ctx, cfg, st.Live, outPath, state, kc, init, results)
 		} else {
-			err = writer(ctx, cfg, st.Live, out, outPath, state, kc, dec, trackID, results)
+			err = writer(ctx, cfg, st.Live, out, outPath, state, kc, init, results)
 		}
 		if err != nil {
 			// The writer is the only reader of `results`. Once it dies, the
@@ -258,6 +263,10 @@ func DownloadStream(ctx context.Context, cfg Config, st *manifest.Stream, outPat
 	close(results)
 	werr := <-writerDone
 
+	<-init.done
+	if init.err != nil {
+		return init.err
+	}
 	if feedErr != nil && !errors.Is(feedErr, context.Canceled) {
 		return feedErr
 	}
@@ -268,6 +277,49 @@ func DownloadStream(ctx context.Context, cfg Config, st *manifest.Stream, outPat
 		return err
 	}
 	os.Remove(statePath(outPath))
+	return nil
+}
+
+// initInfo is what the init segment tells the writer: the decryptor, when
+// the stream is encrypted, and the track id fragments are retagged to. It is
+// fetched alongside the first segments; done closes when it is known.
+type initInfo struct {
+	done    chan struct{}
+	dec     *cencDecryptor // nil when the init shows the stream is not encrypted
+	trackID uint32         // the init's sole track
+	err     error
+}
+
+// wait blocks until the init is known and returns what it said.
+func (in *initInfo) wait() (*cencDecryptor, uint32, error) {
+	<-in.done
+	return in.dec, in.trackID, in.err
+}
+
+// load fetches the init and settles what it says, once.
+func (in *initInfo) load(ctx context.Context, cfg Config, st *manifest.Stream) (*cencDecryptor, uint32, error) {
+	defer close(in.done)
+	initSeg, err := fetchInit(ctx, cfg, st)
+	if err == nil {
+		in.dec, err = newCencDecryptor(ctx, cfg, st, initSeg)
+	}
+	if err == nil && in.dec == nil {
+		err = sampleAESKeyKnown(cfg, st)
+	}
+	if err != nil {
+		in.err = err
+		return nil, 0, err
+	}
+	in.trackID = mp4.SoleTrackID(initSeg)
+	return in.dec, in.trackID, nil
+}
+
+// sampleAESKeyKnown refuses a SAMPLE-AES stream whose key is neither
+// fetchable nor supplied.
+func sampleAESKeyKnown(cfg Config, st *manifest.Stream) error {
+	if k := firstSampleAESKey(st); k != nil && !fetchableKeyURI(k.URI) && resolveKey(cfg.Keys.Map(), k.KID) == nil {
+		return fmt.Errorf("stream %s uses SAMPLE-AES encryption; supply the content key with -key <hex-key>", st.ID)
+	}
 	return nil
 }
 
@@ -290,6 +342,22 @@ type resumeSnapshot struct {
 }
 
 func statePath(outPath string) string { return outPath + ".m314dl-state" }
+
+// Resuming reports whether a download to outPath would carry on from an
+// earlier run, so a Tee would miss what that run already wrote.
+func Resuming(outPath string) bool {
+	if _, err := os.Stat(statePath(outPath)); err == nil {
+		return true
+	}
+	fi, err := os.Stat(outPath)
+	return err == nil && fi.Size() > 0
+}
+
+// WholeFile reports whether DownloadStream would take st as one plain file
+// rather than segment by segment, a path that bypasses the Tee.
+func WholeFile(st *manifest.Stream) bool {
+	return !st.Live && len(st.Segments) == 1 && st.Segments[0].Key == nil && st.Segments[0].Range == nil
+}
 
 func openOutput(outPath string) (*resumeState, *os.File, error) {
 	st := &resumeState{}
@@ -835,7 +903,7 @@ func commitInOrder(cfg Config, live bool, state *resumeState, results <-chan res
 }
 
 // writer commits segments to a single output file with resume checkpointing.
-func writer(ctx context.Context, cfg Config, live bool, out *os.File, outPath string, state *resumeState, kc *keyCache, dec *cencDecryptor, trackID uint32, results <-chan result) error {
+func writer(ctx context.Context, cfg Config, live bool, out *os.File, outPath string, state *resumeState, kc *keyCache, init *initInfo, results <-chan result) error {
 	// commit decrypts one segment's part file and appends it to the output.
 	// ponytail: reads the whole part file into memory to decrypt it (CENC and
 	// AES need the full segment); peak memory is one segment instead of one per
@@ -845,12 +913,19 @@ func writer(ctx context.Context, cfg Config, live bool, out *os.File, outPath st
 		if p.hole {
 			return nil
 		}
+		dec, trackID, err := init.wait()
+		if err != nil {
+			return err
+		}
 		data, err := readDecrypt(ctx, cfg, kc, dec, trackID, outPath, idx, p.it)
 		if err != nil {
 			return err
 		}
 		if _, err := out.Write(data); err != nil {
 			return err
+		}
+		if cfg.Tee != nil {
+			cfg.Tee.Write(data)
 		}
 		state.Offset += int64(len(data))
 		return nil
@@ -860,29 +935,37 @@ func writer(ctx context.Context, cfg Config, live bool, out *os.File, outPath st
 	// the state file must match what is on disk before the kill happens. A
 	// stale offset would make openOutput truncate committed data and download
 	// it again. The uncommitted tail still resumes from its part files, so a
-	// kill costs at most the one segment being written. The write is atomic and
-	// tiny. fsync stays periodic; it is there to survive power loss.
-	afterCommit := func(next int64) {
-		state.save(outPath)
-		if next%20 == 0 {
-			out.Sync()
+	// kill costs at most the segments committed since the last save, a
+	// quarter of a second of them. The write is atomic and tiny, but a file
+	// create and rename per segment adds up on NTFS. The output is not fsynced: the OS writes it out within seconds on
+	// its own, and on Windows a flush waits for the whole disk queue, which
+	// stalled the download by a third while the mux wrote next to it. A
+	// power cut inside that window leaves the file short of the checkpoint,
+	// which openOutput notices and starts over.
+	saved := time.Now()
+	afterCommit := func(int64) {
+		if time.Since(saved) >= saveEvery {
+			state.save(outPath)
+			saved = time.Now()
 		}
 	}
 	err := commitInOrder(cfg, live, state, results, commit, afterCommit)
-	out.Sync()
 	state.save(outPath)
 	return err
 }
 
 // sinkWriter commits segments to a Sink (live restreaming) instead of a file:
 // same ordering and hole tolerance, no output file, no resume checkpoint.
-func sinkWriter(ctx context.Context, cfg Config, live bool, outPath string, state *resumeState, kc *keyCache, dec *cencDecryptor, trackID uint32, results <-chan result) error {
+func sinkWriter(ctx context.Context, cfg Config, live bool, outPath string, state *resumeState, kc *keyCache, init *initInfo, results <-chan result) error {
 	var (
 		paceStart  time.Time     // wall clock when realtime pacing began
 		mediaClock time.Duration // media time emitted since pacing began
 		emitted    int           // segments emitted (for the prime burst)
 		firstInit  []byte        // the init the stream started with
 		skipping   bool          // inside a run of segments the sink cannot take
+		dec        *cencDecryptor
+		trackID    uint32
+		ready      bool // dec and trackID are known
 	)
 	canChange := false
 	if ic, ok := cfg.Sink.(InitChanger); ok {
@@ -891,6 +974,13 @@ func sinkWriter(ctx context.Context, cfg Config, live bool, outPath string, stat
 	commit := func(idx int64, p pend) error {
 		if p.hole {
 			return nil
+		}
+		if !ready {
+			var err error
+			if dec, trackID, err = init.wait(); err != nil {
+				return err
+			}
+			ready = true
 		}
 		data, err := readDecrypt(ctx, cfg, kc, dec, trackID, outPath, idx, p.it)
 		if err != nil {
@@ -966,6 +1056,10 @@ func sinkWriter(ctx context.Context, cfg Config, live bool, outPath string, stat
 // once instead of waiting one segment duration per segment before playback
 // starts.
 const pacePrimeSegments = 3
+
+// saveEvery is how often the resume checkpoint is written while segments
+// commit.
+const saveEvery = 250 * time.Millisecond
 
 // readDecrypt reads a committed segment's part file, decrypts it in place and
 // deletes the part file. Both writers use it. The part file is deleted even
