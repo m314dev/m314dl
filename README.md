@@ -193,12 +193,15 @@ M314_FIXTURES="$PWD/bench/fixtures" go test ./internal/mp4/ ./internal/engine/ -
 
 ## Documentation
 
-The rest lives on the [documentation page](docs/index.md): [why I built
-it](docs/index.md#why-i-built-it), [how decryption works](docs/index.md#how-decryption-works),
-[every feature in detail](docs/index.md#features-in-detail), [track
-selection](docs/index.md#track-selection), [serving a live stream as HLS, TS or
-DASH](docs/index.md#serving-a-live-stream), [worker mode](docs/index.md#worker-mode)
-and the [RPC server](docs/index.md#rpc-server).
+The rest lives on the [documentation page](docs/index.md):
+
+- [Why I built it](docs/index.md#why-i-built-it)
+- [How decryption works](docs/index.md#how-decryption-works)
+- [Features in detail](docs/index.md#features-in-detail)
+- [Track selection](docs/index.md#track-selection)
+- [Serving a live stream](docs/index.md#serving-a-live-stream) as HLS, MPEG-TS or DASH
+- [Worker mode](docs/index.md#worker-mode)
+- [RPC server](docs/index.md#rpc-server)
 
 ## Responsible use
 
