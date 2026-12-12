@@ -493,9 +493,10 @@ A live source often lists far more than its live edge: an IPTV channel may
 offer two hours of catch-up. By default the restream shows the live window
 alone, so players show no seek bar. With `-serve-dvr` (worker: `"dvr": true`)
 the media playlist lists the source's whole window ahead of the segments held
-in memory, as `dvr-<sequence>.ts`, and the media sequence runs on from the
-source's numbering into m314dl's own. Players then show a seek bar as long as
-the source's window and let the viewer pause and rewind.
+in memory, every segment named by the source's sequence number for good, and
+the media sequence runs on from the source's numbering into m314dl's own.
+Players then show a seek bar as long as the source's window and let the viewer
+pause and rewind.
 
 Nothing of that window is stored. RAM holds the segment list, not the media:
 a segment outside the live window is fetched from the source and decrypted

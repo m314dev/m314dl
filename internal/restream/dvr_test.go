@@ -53,7 +53,7 @@ func TestDVRListsTheSourceWindow(t *testing.T) {
 		return []byte(seg.URL), nil
 	})
 	tr.SetBacklog(window(100, 109))
-	if pl := string(tr.mediaPlaylist()); strings.Contains(pl, dvrPrefix) {
+	if pl := string(tr.mediaPlaylist()); strings.Contains(pl, ".ts") {
 		t.Fatalf("a window listed before the output has a number:\n%s", pl)
 	}
 	for seq := int64(108); seq <= 110; seq++ {
@@ -62,14 +62,14 @@ func TestDVRListsTheSourceWindow(t *testing.T) {
 		}
 	}
 	pl := string(tr.mediaPlaylist())
-	want := []string{"dvr-100.ts", "dvr-101.ts", "dvr-102.ts", "dvr-103.ts", "dvr-104.ts", "dvr-105.ts", "dvr-106.ts", "dvr-107.ts", "000108.ts", "000109.ts", "000110.ts"}
+	want := []string{"000100.ts", "000101.ts", "000102.ts", "000103.ts", "000104.ts", "000105.ts", "000106.ts", "000107.ts", "000108.ts", "000109.ts", "000110.ts"}
 	if got := names(pl); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("segments listed:\n%v\nwant\n%v", got, want)
 	}
 	if ms := mediaSeqOf(pl); ms != "100" {
 		t.Fatalf("media sequence %s, want 100", ms)
 	}
-	if !strings.Contains(pl, "#EXT-X-DISCONTINUITY\n#EXTINF:6.000,\ndvr-102.ts") {
+	if !strings.Contains(pl, "#EXT-X-DISCONTINUITY\n#EXTINF:6.000,\n000102.ts") {
 		t.Fatalf("the source's discontinuity is not carried:\n%s", pl)
 	}
 	if !strings.Contains(pl, "#EXT-X-TARGETDURATION:6\n") {
@@ -78,25 +78,25 @@ func TestDVRListsTheSourceWindow(t *testing.T) {
 
 	ctx := context.Background()
 	for i := 0; i < 2; i++ {
-		data, err := tr.dvrSegment(ctx, "dvr-105.ts")
+		data, err := tr.dvrSegment(ctx, "000105.ts")
 		if err != nil || string(data) != "http://src/seg105.ts" {
-			t.Fatalf("dvr-105: %q, %v", data, err)
+			t.Fatalf("000105: %q, %v", data, err)
 		}
 	}
 	if len(fetched) != 1 {
 		t.Fatalf("the source was asked %d times for one segment, want once", len(fetched))
 	}
-	if _, err := tr.dvrSegment(ctx, "dvr-50.ts"); err != errNoSegment {
+	if _, err := tr.dvrSegment(ctx, "000050.ts"); err != errNoSegment {
 		t.Fatalf("a segment the source does not list: %v", err)
 	}
-	if _, err := tr.dvrSegment(ctx, "dvr-x.ts"); err != errNoSegment {
+	if _, err := tr.dvrSegment(ctx, "x.ts"); err != errNoSegment {
 		t.Fatalf("a bad name: %v", err)
 	}
 
 	// The source drops its two oldest: so does the playlist.
 	tr.SetBacklog(window(102, 111))
 	pl = string(tr.mediaPlaylist())
-	if ms := mediaSeqOf(pl); ms != "102" || names(pl)[0] != "dvr-102.ts" {
+	if ms := mediaSeqOf(pl); ms != "102" || names(pl)[0] != "000102.ts" {
 		t.Fatalf("after the source dropped two: media sequence %s, first %s", ms, names(pl)[0])
 	}
 	// The source renumbers from 10: the media sequence holds at 102.
@@ -104,14 +104,21 @@ func TestDVRListsTheSourceWindow(t *testing.T) {
 	if ms := mediaSeqOf(string(tr.mediaPlaylist())); ms != "102" {
 		t.Fatalf("after the source renumbered: media sequence %s, want 102", ms)
 	}
-	// Segments that aged out of memory come back as part of the window.
+	// Segments that aged out of memory stay listed under the same names,
+	// now as part of the window, and are fetched from the source.
 	tr.SetBacklog(window(102, 125))
 	for seq := int64(111); seq <= 121; seq++ {
 		tr.Segment(engine.SegmentInfo{Seq: seq, Duration: 6}, bytes.Repeat([]byte{0x47}, 188))
 	}
 	pl = string(tr.mediaPlaylist())
 	got := names(pl)
-	if ms := mediaSeqOf(pl); ms != "102" || got[0] != "dvr-102.ts" || got[13] != "dvr-115.ts" || got[14] != "000116.ts" || len(got) != 20 {
+	if ms := mediaSeqOf(pl); ms != "102" || got[0] != "000102.ts" || got[13] != "000115.ts" || got[14] != "000116.ts" || len(got) != 20 {
 		t.Fatalf("after the window rolled: media sequence %s, %d names: %v", ms, len(got), got)
+	}
+	if data, _, _, held := tr.segmentByName("000108.ts"); held {
+		t.Fatalf("000108.ts is still in memory (%d bytes) after the window rolled past it", len(data))
+	}
+	if data, err := tr.dvrSegment(ctx, "000108.ts"); err != nil || string(data) != "http://src/seg108.ts" {
+		t.Fatalf("000108.ts after aging out: %q, %v", data, err)
 	}
 }

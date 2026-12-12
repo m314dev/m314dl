@@ -126,24 +126,29 @@ func TestWorkerDVRWindow(t *testing.T) {
 		}
 	}
 	pl := playlistUntil(t, w, mediaPath, func(s string) bool {
-		return strings.Count(s, "#EXTINF:") >= dvrWindow-5 && strings.Contains(s, "dvr-")
+		return strings.Count(s, "#EXTINF:") >= dvrWindow-5
 	})
 
-	var dvrNames, ownNames []string
+	// Every segment has one name for good, whether the track holds it in
+	// memory or only the source lists it, and the names run with the media
+	// sequence.
+	var names []string
 	for _, line := range strings.Split(pl, "\n") {
-		switch {
-		case strings.HasPrefix(line, "dvr-"):
-			dvrNames = append(dvrNames, line)
-		case strings.HasSuffix(line, ".ts"):
-			ownNames = append(ownNames, line)
+		if strings.HasSuffix(line, ".ts") {
+			names = append(names, line)
 		}
 	}
-	if len(ownNames) == 0 || len(dvrNames) < 20 {
-		t.Fatalf("%d window and %d own segments listed:\n%s", len(dvrNames), len(ownNames), pl)
+	if len(names) < 20 {
+		t.Fatalf("%d segments listed:\n%s", len(names), pl)
 	}
-	last, _ := strconv.ParseInt(strings.TrimSuffix(ownNames[len(ownNames)-1], ".ts"), 10, 64)
-	if ms := mediaSeq(pl); ms+int64(len(dvrNames)+len(ownNames)) != last+1 {
-		t.Fatalf("media sequence %d with %d segments does not end at %d:\n%s", ms, len(dvrNames)+len(ownNames), last, pl)
+	last, _ := strconv.ParseInt(strings.TrimSuffix(names[len(names)-1], ".ts"), 10, 64)
+	if ms := mediaSeq(pl); ms+int64(len(names)) != last+1 {
+		t.Fatalf("media sequence %d with %d segments does not end at %d:\n%s", ms, len(names), last, pl)
+	}
+	for i := range names {
+		if want := fmt.Sprintf("%06d.ts", mediaSeq(pl)+int64(i)); names[i] != want {
+			t.Fatalf("segment %d is named %s, want %s", i, names[i], want)
+		}
 	}
 	if strings.Contains(pl, srv.URL) {
 		t.Fatalf("the source URL is in the playlist:\n%s", pl)
@@ -152,8 +157,8 @@ func TestWorkerDVRWindow(t *testing.T) {
 	// Seek back into the window (not to its very edge, which the sped-up
 	// source moves past every 300 ms): the segment is fetched from the source
 	// and decrypted; the second viewer gets it from the cache.
-	name := dvrNames[len(dvrNames)/2]
-	n, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(name, "dvr-"), ".ts"), 10, 64)
+	name := names[len(names)/2]
+	n, _ := strconv.ParseInt(strings.TrimSuffix(name, ".ts"), 10, 64)
 	before := o.count(n)
 	for i := 0; i < 2; i++ {
 		seg := workerReq(t, w, "GET", path.Dir(mediaPath)+"/"+name, "", "")
@@ -167,7 +172,7 @@ func TestWorkerDVRWindow(t *testing.T) {
 	if got := o.count(n) - before; got != 1 {
 		t.Fatalf("the source was asked %d times for %s, want once", got, name)
 	}
-	if rec := workerReq(t, w, "GET", path.Dir(mediaPath)+"/dvr-1.ts", "", ""); rec.Code != 404 {
+	if rec := workerReq(t, w, "GET", path.Dir(mediaPath)+"/000001.ts", "", ""); rec.Code != 404 {
 		t.Fatalf("a segment the source does not list: %d", rec.Code)
 	}
 
@@ -177,7 +182,7 @@ func TestWorkerDVRWindow(t *testing.T) {
 		t.Fatalf("start plain: %d %s", rec.Code, rec.Body)
 	}
 	pl = playlistUntil(t, w, strings.Replace(mediaPath, "/tv/", "/plain/", 1), func(s string) bool { return strings.Count(s, "#EXTINF:") >= 2 })
-	if strings.Contains(pl, "dvr-") {
+	if strings.Count(pl, "#EXTINF:") > 6 {
 		t.Fatalf("a window listed without dvr:\n%s", pl)
 	}
 	for _, id := range []string{"tv", "plain"} {

@@ -14,15 +14,14 @@ import (
 // A live track can show the source's own DVR window without holding it. The
 // media playlist lists every segment the source still lists, oldest first,
 // ahead of the in-memory window, so a player shows a seek bar as long as the
-// source's. A viewer who seeks back asks for a segment by the source's
-// sequence number; the track fetches it from the source and decrypts it then,
-// keeps the last few for the next viewer, and holds nothing else. RAM has the
-// list, not the media.
+// source's. Every segment is named by the source's sequence number, in
+// memory and after, so its name never changes between two reloads. A viewer
+// who seeks back asks for one the track no longer holds; the track fetches it
+// from the source and decrypts it then, keeps the last few for the next
+// viewer, and holds nothing else. RAM has the list, not the media.
 
-const (
-	dvrPrefix = "dvr-"
-	dvrCache  = 4 // decrypted backlog segments kept per track
-)
+// dvrCache is how many decrypted backlog segments a track keeps.
+const dvrCache = 4
 
 // DVRFetch downloads one source segment and decrypts it.
 type DVRFetch func(ctx context.Context, seg *manifest.Segment) ([]byte, error)
@@ -114,11 +113,11 @@ func (t *Track) backlogLocked(visible []*segment) []manifest.Segment {
 	return segs
 }
 
-// dvrSegment serves a backlog segment by its playlist name, from the cache
-// or from the source.
+// dvrSegment serves a backlog segment by its playlist name, the source's
+// sequence number, from the cache or from the source.
 func (t *Track) dvrSegment(ctx context.Context, name string) ([]byte, error) {
 	d := t.dvr
-	seq, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(name, dvrPrefix), "."+t.segExt), 10, 64)
+	seq, err := strconv.ParseInt(strings.TrimSuffix(name, "."+t.segExt), 10, 64)
 	if d == nil || err != nil {
 		return nil, errNoSegment
 	}

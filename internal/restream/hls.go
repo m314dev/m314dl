@@ -444,6 +444,13 @@ func (t *Track) Segment(info engine.SegmentInfo, data []byte) error {
 		t.seq = info.Seq
 	}
 	name := fmt.Sprintf("%06d.%s", t.seq, t.segExt)
+	if t.dvr != nil && info.Seq > 0 {
+		// With a DVR window a segment is named by the source's number, the
+		// name it keeps once it has aged out of memory and the window lists
+		// it instead. A player takes a segment whose name changes between
+		// two reloads for a corrupt playlist.
+		name = fmt.Sprintf("%06d.%s", info.Seq, t.segExt)
+	}
 	if !t.live {
 		if err := os.WriteFile(t.spoolPath(name), data, 0o644); err != nil {
 			return fmt.Errorf("spool segment %s: %w", name, err)
@@ -628,13 +635,14 @@ func (t *Track) mediaPlaylist() []byte {
 		seq = visible[0].seq
 	}
 	fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", seq-int64(len(backlog)))
-	// The source's window ahead of ours: segments fetched when asked for.
+	// The source's window ahead of ours: segments fetched when asked for,
+	// under the names they had while in memory.
 	for i := range backlog {
 		s := &backlog[i]
 		if s.Discontinuity {
 			b.WriteString("#EXT-X-DISCONTINUITY\n")
 		}
-		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%s%d.%s\n", s.Duration, dvrPrefix, s.Seq, t.segExt)
+		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%06d.%s\n", s.Duration, s.Seq, t.segExt)
 	}
 	// EXT-X-MAP names the init for the segments that follow it. It is written
 	// before the first segment and again wherever the init changes.

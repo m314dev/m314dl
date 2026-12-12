@@ -114,7 +114,8 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, name, modtime, bytes.NewReader(data))
 		return
 	}
-	if strings.HasPrefix(name, dvrPrefix) {
+	data, path, modtime, ok := t.segmentByName(name)
+	if !ok && t.dvr != nil {
 		// A segment of the source's DVR window that the track does not hold:
 		// fetched from the source now. The error is not shown, it carries the
 		// source URL.
@@ -132,7 +133,6 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 		return
 	}
-	data, path, modtime, ok := t.segmentByName(name)
 	if !ok {
 		// The segment aged out of the window, or never existed. 404 is right:
 		// a live client should already have moved on to a newer segment.
