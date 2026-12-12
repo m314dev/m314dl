@@ -1,9 +1,10 @@
-# m314dl
+# m314dl: fast HLS and DASH downloader CLI
 
-<p align="center"><img src="docs/banner.svg" width="100%" alt="m314dl: download, decrypt and mux a stream in one pass. One Go binary, no mp4decrypt. HLS, DASH and Smooth Streaming; CENC and cbcs decrypted in flight; live recording; restream as HLS, TS or DASH."></p>
+<p align="center"><img src="docs/banner.svg" width="100%" alt="m314dl: a command-line HLS and DASH downloader that downloads, decrypts and muxes a stream in one pass. One Go binary, no mp4decrypt. HLS, DASH and Smooth Streaming; CENC and cbcs decrypted in flight; live recording; restream as HLS, TS or DASH."></p>
 
-**A fast HLS and DASH downloader in one Go binary.** m314dl downloads `.m3u8`
-and `.mpd` streams, decrypts CENC and cbcs content with keys you supply in the
+**A fast command-line HLS and DASH downloader in one Go binary.** m314dl is a
+CLI tool that downloads `.m3u8` and `.mpd` streams, decrypts CENC and cbcs
+content with keys you supply in the
 same pass as the download (no `mp4decrypt`, no `shaka-packager` step), records
 live streams, downloads IPTV M3U lists, and can re-serve a stream as live HLS,
 MPEG-TS or DASH for other players.

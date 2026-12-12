@@ -1,0 +1,4 @@
+title: m314dl
+description: Fast command-line HLS and DASH downloader (m3u8, mpd) in one Go binary. Decrypts CENC and cbcs in process, records live streams, restreams to HLS, TS or DASH.
+theme: jekyll-theme-minimal
+exclude: [bench, internal, cmd, "*.go", go.mod, go.sum, Dockerfile, .goreleaser.yaml]
