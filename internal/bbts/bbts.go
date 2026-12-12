@@ -315,9 +315,8 @@ func (pa *psiAssembler) push(pkt []byte) []byte {
 	return nil
 }
 
-// parseSDTAndSetIV pulls the base IV out of the SDT service name
-// ("mdcm|provider|service|<X+IV_HEX>") and copies its first ivCopyLen bytes
-// into ivec.
+// parseSDTAndSetIV pulls the base IV out of the SDT service name (see
+// ivFromServiceName) and copies its first ivCopyLen bytes into ivec.
 func parseSDTAndSetIV(section, ivec []byte) bool {
 	if len(section) < 16 || section[0] != 0x42 {
 		return false
@@ -352,12 +351,8 @@ func parseSDTAndSetIV(section, ivec []byte) bool {
 					continue
 				}
 				serviceName := string(body[snLenIdx+1 : snLenIdx+1+snLen])
-				parts := splitPipe(serviceName)
-				if len(parts) < 4 || parts[0] != "mdcm" || parts[3] == "" {
-					continue
-				}
-				ivBin, err := hexBytes(parts[3][1:], 16) // drop the leading marker char
-				if err != nil {
+				ivBin, ok := ivFromServiceName(serviceName)
+				if !ok {
 					continue
 				}
 				for i := range ivec {
@@ -372,6 +367,39 @@ func parseSDTAndSetIV(section, ivec []byte) bool {
 		pos = dend
 	}
 	return false
+}
+
+// ivFromServiceName finds the IV in an SDT service name. The packager has
+// written two shapes: "mdcm|provider|service|X<32 hex>", and a newer one
+// with a version tag first, "a0|mdcm|s1:9:10|e1|v<32 hex>|f71c232|gv|x". In
+// both the IV is the third field after "mdcm", one marker character then
+// 32 hex digits; should it move again, any field of that shape after "mdcm"
+// is taken.
+func ivFromServiceName(name string) ([]byte, bool) {
+	parts := splitPipe(name)
+	m := -1
+	for i, p := range parts {
+		if p == "mdcm" {
+			m = i
+			break
+		}
+	}
+	if m < 0 {
+		return nil, false
+	}
+	if m+3 < len(parts) && len(parts[m+3]) == 33 {
+		if iv, err := hexBytes(parts[m+3][1:], 16); err == nil {
+			return iv, true
+		}
+	}
+	for _, p := range parts[m+1:] {
+		if len(p) == 33 {
+			if iv, err := hexBytes(p[1:], 16); err == nil {
+				return iv, true
+			}
+		}
+	}
+	return nil, false
 }
 
 func parsePMTStreams(section []byte) []streamInfo {
