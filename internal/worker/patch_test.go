@@ -156,7 +156,9 @@ func TestPatchReplacesSourceWithoutRepublishing(t *testing.T) {
 
 	// Swap to a new token and kill the old one. The origin also moved on by
 	// about one segment per tick since `before` was read.
+	origin.mu.Lock()
 	seqAtSwap := origin.seq
+	origin.mu.Unlock()
 	rec = workerReq(t, w, "PATCH", "/api/channels/c", `{"url":"`+src.URL+`/live.m3u8?tok=two"}`, "")
 	if rec.Code != 200 {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body)

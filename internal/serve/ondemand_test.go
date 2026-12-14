@@ -2,9 +2,11 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -133,5 +135,83 @@ func TestOnDemandFailedStartReportsAndRetries(t *testing.T) {
 	od.Close()
 	if rec := get(od, "/live.m3u8"); rec.Code != 404 {
 		t.Fatalf("closed channel should 404, got %d", rec.Code)
+	}
+}
+
+// A source that fails to start is left alone for the cooldown: viewers in the
+// meantime get a 503 with Retry-After and cause no request to the source, and
+// that includes the ones that were already waiting on the failed start.
+func TestOnDemandCooldownAfterFailedStart(t *testing.T) {
+	var starts atomic.Int32
+	fail := func(ctx context.Context) (Presentation, http.Handler, []Job, error) {
+		starts.Add(1)
+		return nil, nil, nil, errors.New("timed out")
+	}
+	od := NewOnDemand(time.Minute, fail, func(context.Context, []Job) error { return nil }, nil)
+	od.SetCooldown(400 * time.Millisecond)
+	defer od.Close()
+
+	if rec := get(od, "/live.m3u8"); rec.Code != 503 || starts.Load() != 1 {
+		t.Fatalf("first viewer: %d, %d starts", rec.Code, starts.Load())
+	}
+	rec := get(od, "/live.m3u8")
+	if rec.Code != 503 || starts.Load() != 1 {
+		t.Fatalf("second viewer inside the cooldown: %d, %d starts (want 1)", rec.Code, starts.Load())
+	}
+	if ra := rec.Header().Get("Retry-After"); ra == "" || ra == "0" {
+		t.Fatalf("Retry-After = %q", ra)
+	}
+	if !strings.Contains(rec.Body.String(), "timed out") || od.Cooling() <= 0 {
+		t.Fatalf("the answer should say why: %q (cooling %s)", rec.Body, od.Cooling())
+	}
+
+	// After the cooldown the next viewer tries again; several at once try once.
+	time.Sleep(450 * time.Millisecond)
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); get(od, "/live.m3u8") }()
+	}
+	wg.Wait()
+	if n := starts.Load(); n != 2 {
+		t.Fatalf("after the cooldown, 6 simultaneous viewers made %d starts in total, want 2", n)
+	}
+}
+
+// Without a cooldown nothing changes: every viewer tries the source again.
+func TestOnDemandNoCooldownRetriesEveryViewer(t *testing.T) {
+	var starts atomic.Int32
+	fail := func(ctx context.Context) (Presentation, http.Handler, []Job, error) {
+		starts.Add(1)
+		return nil, nil, nil, errors.New("down")
+	}
+	od := NewOnDemand(time.Minute, fail, func(context.Context, []Job) error { return nil }, nil)
+	defer od.Close()
+	for i := 0; i < 3; i++ {
+		get(od, "/live.m3u8")
+	}
+	if starts.Load() != 3 {
+		t.Fatalf("%d starts for 3 viewers, want 3", starts.Load())
+	}
+}
+
+// A source that started but then failed on its own is also left alone.
+func TestOnDemandCooldownAfterFailedRun(t *testing.T) {
+	src := &fakeSource{}
+	run := func(ctx context.Context, jobs []Job) error {
+		src.runs.Add(1)
+		return errors.New("source lost")
+	}
+	od := NewOnDemand(time.Minute, src.start, run, nil)
+	od.SetCooldown(time.Minute)
+	defer od.Close()
+
+	get(od, "/live.m3u8")
+	deadline := time.Now().Add(2 * time.Second)
+	for od.State() != "idle" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rec := get(od, "/live.m3u8"); rec.Code != 503 || src.starts.Load() != 1 {
+		t.Fatalf("viewer after the failed run: %d, %d starts (want 503, 1)", rec.Code, src.starts.Load())
 	}
 }

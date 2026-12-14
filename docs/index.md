@@ -548,6 +548,27 @@ channel's `state` as `idle`, `starting` or `running`, with `output.viewers`
 (why the last start or run ended; a failed start answers 503 and is retried by
 the next viewer). The idle period must be at least 5 seconds.
 
+Creating a channel loads its source once, to check it and pick the tracks,
+even when it is on demand. With many channels on one provider that is one
+request each at registration. Two options on `POST /api/channels` avoid it,
+both off by default and both for on-demand channels:
+
+- `"lazy": true` registers the channel without a request to the source. The
+  first viewer loads it. What registration used to refuse (a dead URL, a
+  missing key, a source that is not live) then shows in that viewer's 503 and
+  in `source.last_error`, and `source.kind` is empty until then. The format is
+  HLS unless the channel says otherwise, so a raw live MPEG-TS source that
+  should stay one continuous TS needs `"format":"ts"`.
+- `"cooldown": "20s"` leaves the source alone for that long after a start or
+  a run failed. Viewers in the meantime get a 503 with `Retry-After` and
+  cause no request to the source; `source.cooldown_s` counts down. Without
+  it every viewer of a dead channel tries the source again.
+
+```sh
+curl -X POST http://server:8315/api/channels -H 'Authorization: Bearer s3cret' \
+  -d '{"id":"news","url":"https://example.com/live.m3u8","idle":"30s","lazy":true,"cooldown":"20s"}'
+```
+
 ## RPC server
 
 Run m314dl on a server and submit ordinary download jobs over HTTP/JSON. Each

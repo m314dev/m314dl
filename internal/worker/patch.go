@@ -110,6 +110,23 @@ func (w *workerServer) apiPatch(rw http.ResponseWriter, r *http.Request) {
 		client, fresh = c, c
 	}
 
+	// A lazy channel that no viewer has asked for yet has not met its source:
+	// there is nothing to compare the new input with and no reason to contact
+	// it. The input is just stored, and read at the first start.
+	if ch.sourceKind() == "" {
+		if fresh != nil {
+			ch.client.Replace(fresh)
+		}
+		ch.mu.Lock()
+		ch.req, ch.keys = next, keys
+		ch.swaps++
+		n := ch.swaps
+		ch.mu.Unlock()
+		ch.logf("input replaced (%d so far), not loaded yet", n)
+		httpx.WriteJSON(rw, ch.view())
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), patchTimeout)
 	defer cancel()
 	kind, sel, err := w.resolve(ctx, client, next.URL, keys, ch.ve, ch.ae, ch.se)
@@ -117,8 +134,8 @@ func (w *workerServer) apiPatch(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "new source: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if kind != ch.kind {
-		http.Error(rw, fmt.Sprintf("new source is %s, the channel plays %s", kind, ch.kind), http.StatusConflict)
+	if was := ch.sourceKind(); kind != was {
+		http.Error(rw, fmt.Sprintf("new source is %s, the channel plays %s", kind, was), http.StatusConflict)
 		return
 	}
 	if err := compatible(current, sel); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -43,6 +44,68 @@ type OnDemand struct {
 	lastErr string
 	prevPub *restream.Publisher
 	starts  int // sessions started so far
+
+	// cooldown, when set, keeps a source that failed from being tried again
+	// for that long: a start or a run that ends in an error closes the door,
+	// and a viewer who comes in meanwhile is answered without a request to
+	// the source. Zero (the default) retries on every viewer.
+	cooldown  time.Duration
+	coolUntil time.Time
+}
+
+// SetCooldown sets how long after a failed start or a failed run the source
+// is left alone. Call it before the first request.
+func (od *OnDemand) SetCooldown(d time.Duration) {
+	od.mu.Lock()
+	od.cooldown = d
+	od.mu.Unlock()
+}
+
+// CoolingError is the answer to a viewer who arrives while the source is
+// being left alone after a failure.
+type CoolingError struct {
+	Remaining time.Duration
+	Cause     string // the failure that started the cooldown
+}
+
+func (e *CoolingError) Error() string {
+	secs := int(e.Remaining/time.Second) + 1
+	if e.Cause == "" {
+		return fmt.Sprintf("the source failed recently, not retrying for another %ds", secs)
+	}
+	return fmt.Sprintf("the source failed recently (%s), not retrying for another %ds", e.Cause, secs)
+}
+
+// RetryAfter is the whole seconds a client should wait, for a Retry-After header.
+func (e *CoolingError) RetryAfter() int { return int(e.Remaining/time.Second) + 1 }
+
+// startCooldownLocked begins a cooldown after a failure. Caller holds od.mu.
+func (od *OnDemand) startCooldownLocked(cause error) {
+	if od.cooldown <= 0 {
+		return
+	}
+	od.coolUntil = time.Now().Add(od.cooldown)
+	od.log("on demand: not trying the source again for %s (%v)", od.cooldown, cause)
+}
+
+// coolingLocked is how long the source is still being left alone, or zero.
+// Caller holds od.mu.
+func (od *OnDemand) coolingLocked() time.Duration {
+	if d := time.Until(od.coolUntil); d > 0 {
+		return d
+	}
+	return 0
+}
+
+// Cooling is how long the source is still being left alone after a failure,
+// or zero.
+func (od *OnDemand) Cooling() time.Duration {
+	od.mu.Lock()
+	defer od.mu.Unlock()
+	if od.state != "idle" {
+		return 0
+	}
+	return od.coolingLocked()
 }
 
 // NewOnDemand returns a channel handler that starts the source with start and
@@ -71,6 +134,10 @@ func (od *OnDemand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	h, err := od.session(r.Context())
 	if err != nil {
+		var cool *CoolingError
+		if errors.As(err, &cool) {
+			w.Header().Set("Retry-After", strconv.Itoa(cool.RetryAfter()))
+		}
 		http.Error(w, "stream unavailable: "+err.Error(), http.StatusServiceUnavailable)
 		return
 	}
@@ -100,6 +167,11 @@ func (od *OnDemand) session(ctx context.Context) (http.Handler, error) {
 			od.mu.Unlock()
 			return nil, errors.New("channel closed")
 		default: // idle
+			if rem := od.coolingLocked(); rem > 0 {
+				err := &CoolingError{Remaining: rem, Cause: od.lastErr}
+				od.mu.Unlock()
+				return nil, err
+			}
 			od.state = "starting"
 			od.change = make(chan struct{})
 			od.mu.Unlock()
@@ -126,6 +198,7 @@ func (od *OnDemand) startSession() error {
 		cancel()
 		od.state, od.lastErr = "idle", err.Error()
 		od.log("on demand: start failed: %v", err)
+		od.startCooldownLocked(err)
 		return err
 	}
 	if od.state == "closed" {
@@ -158,6 +231,7 @@ func (od *OnDemand) startSession() error {
 			if err != nil {
 				od.lastErr = err.Error()
 				od.log("on demand: source failed: %v", err)
+				od.startCooldownLocked(err)
 			} else {
 				od.log("on demand: source ended")
 			}
@@ -286,6 +360,9 @@ func (od *OnDemand) StatusLine() string {
 		return "starting"
 	case "closed":
 		return "closed"
+	}
+	if rem := od.coolingLocked(); rem > 0 {
+		return fmt.Sprintf("idle (cooling down %ds, last error: %s)", int(rem/time.Second)+1, od.lastErr)
 	}
 	if od.lastErr != "" {
 		return "idle (last error: " + od.lastErr + ")"

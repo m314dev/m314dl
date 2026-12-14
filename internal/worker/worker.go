@@ -227,6 +227,8 @@ type channelReq struct {
 	SS        string            `json:"ss"`
 	Transcode string            `json:"transcode"` // ts remux: ffmpeg output args
 	Idle      string            `json:"idle"`      // on demand: release the source after this long with no viewer, e.g. "30s" (default -worker-idle; "0" = always on)
+	Lazy      bool              `json:"lazy"`      // register without contacting the source: it is first loaded when a viewer asks for the channel (needs idle)
+	Cooldown  string            `json:"cooldown"`  // on demand: after a failed start or run, leave the source alone for this long, e.g. "20s"; viewers get a 503 with Retry-After meanwhile (needs idle)
 	DVR       bool              `json:"dvr"`       // hls output of a live HLS source with TS segments: list the source's whole DVR window, older segments fetched on demand
 }
 
@@ -416,19 +418,44 @@ func (w *workerServer) startChannel(req channelReq) (*channel, error) {
 	if idle != 0 && idle < serve.MinIdle {
 		return nil, fmt.Errorf("idle must be at least %s", serve.MinIdle)
 	}
+	var cooldown time.Duration
+	if req.Cooldown != "" {
+		if cooldown, err = time.ParseDuration(req.Cooldown); err != nil || cooldown < 0 {
+			return nil, fmt.Errorf("cooldown: want a duration such as \"20s\"")
+		}
+	}
+	if idle <= 0 && (req.Lazy || cooldown > 0) {
+		return nil, fmt.Errorf("lazy and cooldown need an on-demand channel: set idle (for example \"30s\")")
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	kind, selected, err := w.resolve(ctx, client, req.URL, keys, ve, ae, se)
-	if err != nil {
-		cancel()
-		return nil, err
+	var kind string
+	var selected []*manifest.Stream
+	if req.Lazy {
+		// No request to the source: it is loaded when a viewer first asks for
+		// the channel, and the kind, the tracks and the format are settled
+		// then. Until then only what can be checked without it is checked.
+		switch req.Format {
+		case "":
+			req.Format = "hls"
+		case "hls", "ts", "mpegts", "dash", "mpd":
+		default:
+			cancel()
+			return nil, fmt.Errorf("format: want hls, ts or dash")
+		}
+	} else {
+		kind, selected, err = w.resolve(ctx, client, req.URL, keys, ve, ae, se)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		format, err := serve.CheckFormat(kind, req.Format)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		req.Format = format
 	}
-	format, err := serve.CheckFormat(kind, req.Format)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	req.Format = format
 
 	tmpDir, err := os.MkdirTemp(w.spoolDir(), "m314dl-ch-"+req.ID+"-*")
 	if err != nil {
@@ -440,7 +467,7 @@ func (w *workerServer) startChannel(req channelReq) (*channel, error) {
 	ch := &channel{
 		id: req.ID, format: normFormat(req.Format), kind: kind, logv: w.logv, client: client, ve: ve, ae: ae, se: se,
 		cancel: cancel, tmpDir: tmpDir, req: req, keys: keys, selected: selected,
-		state: "running", live: isLive(selected), started: time.Now(),
+		state: "running", live: isLive(selected) || req.Lazy, started: time.Now(),
 	}
 
 	var jobs []serve.Job
@@ -457,22 +484,42 @@ func (w *workerServer) startChannel(req channelReq) (*channel, error) {
 			if err != nil {
 				return nil, nil, nil, err
 			}
+			// A lazy channel meets its source here for the first time: the
+			// kind is whatever it turns out to be, and it must be live (a
+			// finite source is not restreamed on demand).
+			ch.mu.Lock()
+			if ch.kind == "" {
+				ch.kind = k
+			}
+			first := ch.kind
+			ch.mu.Unlock()
 			// run keeps the kind of the first load. A live MPEG-TS source cannot
 			// run in the segment engine, nor a manifest through the pipe.
-			if (k == source.LiveTSKind) != (kind == source.LiveTSKind) {
-				return nil, nil, nil, fmt.Errorf("the source changed from %s to %s since the channel was created", kind, k)
+			if (k == source.LiveTSKind) != (first == source.LiveTSKind) {
+				return nil, nil, nil, fmt.Errorf("the source changed from %s to %s since the channel was created", first, k)
+			}
+			so := o
+			if req.Lazy {
+				if !isLive(sel) {
+					return nil, nil, nil, fmt.Errorf("a lazy channel needs a live source, and this one is not live")
+				}
+				if so.Format, err = serve.CheckFormat(k, o.Format); err != nil {
+					return nil, nil, nil, err
+				}
+				so.DVR = req.DVR && k == "hls"
 			}
 			ch.mu.Lock()
 			ch.selected = sel
 			ch.mu.Unlock()
 			ch.in.Store(ch.newLive(w, keys, sel))
-			pres, h, _, jobs, err := serve.BuildOutputs(o, sel, tmpDir, ch.verbose)
+			pres, h, _, jobs, err := serve.BuildOutputs(so, sel, tmpDir, ch.verbose)
 			return pres, h, jobs, err
 		}
 		run := func(ctx context.Context, jobs []serve.Job) error {
 			return serve.RunJobs(ctx, ch.in.Load(), jobs, nil, 0, ch.verbose, ch.warnf)
 		}
 		od := serve.NewOnDemand(idle, start, run, ch.logf)
+		od.SetCooldown(cooldown)
 		ch.od, ch.idle, ch.pres = od, idle, od
 		ch.handler = countBytes(od, &ch.out)
 		ch.mediaPath = "/" + req.ID + serve.MediaPath(req.Format)
@@ -488,7 +535,11 @@ func (w *workerServer) startChannel(req channelReq) (*channel, error) {
 		ch.handler = ch.viewers.Wrap(countBytes(handler, &ch.out))
 		ch.pres, ch.mediaPath, jobs = pres, "/"+req.ID+path, built
 	}
-	ch.logf("created: %s source, %s output", kind, ch.format)
+	if req.Lazy {
+		ch.logf("created: source not loaded yet (lazy), %s output", ch.format)
+	} else {
+		ch.logf("created: %s source, %s output", kind, ch.format)
+	}
 
 	// Register the channel, checking again for a racing start of the same id
 	// or a full table.
@@ -624,7 +675,8 @@ type sourceView struct {
 	LastError    string `json:"last_error"` // why the last start or run ended, or the newest stall warning
 	Bytes        int64  `json:"bytes"`
 	BPS          int64  `json:"bps"`
-	ErrorsPerMin int64  `json:"errors_per_min"` // requests that failed or came back 4xx/5xx
+	ErrorsPerMin int64  `json:"errors_per_min"`       // requests that failed or came back 4xx/5xx
+	CooldownS    int64  `json:"cooldown_s,omitempty"` // on demand: seconds left before a failed source is tried again
 }
 
 // outputView is the output side: what viewers are getting.
@@ -680,6 +732,9 @@ func (ch *channel) view() channelView {
 		if n := ch.od.Starts(); n > 1 {
 			v.Source.Restarts += int64(n - 1)
 		}
+		if c := ch.od.Cooling(); c > 0 {
+			v.Source.CooldownS = int64(c/time.Second) + 1
+		}
 	} else {
 		v.Output.Viewers = ch.viewers.Count()
 	}
@@ -694,7 +749,7 @@ func (ch *channel) view() channelView {
 			v.Output.LastSegmentAgeMS = t.LastSegmentAgeMS
 		}
 	}
-	v.Health = health(v.State, ch.kind, now.Sub(v.Started), tracks, errs)
+	v.Health = health(v.State, v.Source.Kind, now.Sub(v.Started), tracks, errs)
 	return v
 }
 
@@ -791,7 +846,7 @@ func selectAndExpand(ctx context.Context, client *httpx.Client, kind string, mas
 // loads the channel's current URL again and selects by the same rules, so a
 // signed link that expires is replaced without a restart.
 func (ch *channel) newLive(w *workerServer, keys map[[16]byte][]byte, sel []*manifest.Stream) *source.Live {
-	in := source.NewLive(ch.kind, ch.client, keys, sel)
+	in := source.NewLive(ch.sourceKind(), ch.client, keys, sel)
 	in.Reload = func(ctx context.Context) ([]*manifest.Stream, error) {
 		ch.mu.Lock()
 		url, keys := ch.req.URL, ch.keys
@@ -800,8 +855,8 @@ func (ch *channel) newLive(w *workerServer, keys map[[16]byte][]byte, sel []*man
 		if err != nil {
 			return nil, err
 		}
-		if k != ch.kind {
-			return nil, fmt.Errorf("the source changed from %s to %s", ch.kind, k)
+		if was := ch.sourceKind(); k != was {
+			return nil, fmt.Errorf("the source changed from %s to %s", was, k)
 		}
 		ch.mu.Lock()
 		ch.selected = sel
@@ -844,4 +899,12 @@ func videoSummary(streams []*manifest.Stream) string {
 		return "no video at all"
 	}
 	return strings.Join(out, ", ")
+}
+
+// sourceKind is the kind of the channel's source. A lazy channel learns it at
+// its first start, so it is read under the lock.
+func (ch *channel) sourceKind() string {
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	return ch.kind
 }
