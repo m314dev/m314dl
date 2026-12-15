@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -252,5 +253,24 @@ func TestMuxArgsOneDefaultPerType(t *testing.T) {
 	}
 	if strings.Contains(args, "-disposition:a:1 default") || strings.Contains(args, "-disposition:s:1 default") {
 		t.Errorf("second track must not be default: %s", args)
+	}
+}
+
+func TestMuxFailureLeavesNoOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake ffmpeg is a shell script")
+	}
+	dir := t.TempDir()
+	// an ffmpeg that creates its output, as the real one does, then fails
+	fake := filepath.Join(dir, "ffmpeg")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nfor a; do last=$a; done\n: > \"$last\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.mkv")
+	if _, err := Mux(fake, []Input{{Path: filepath.Join(dir, "in.ts"), Type: manifest.Video}}, out); err == nil {
+		t.Fatal("Mux succeeded with a failing ffmpeg")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("a failed mux left %s behind (stat: %v)", out, err)
 	}
 }

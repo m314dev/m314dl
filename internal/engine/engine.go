@@ -730,19 +730,21 @@ func decryptSegment(ctx context.Context, kc *keyCache, dec *cencDecryptor, track
 	return data, nil
 }
 
-// stripFakeImageHeader removes the fake PNG, JPEG, GIF or BMP header some CDNs
-// put in front of TS segments as a crude disguise. The real TS or fMP4 payload
-// starts at the first 0x47 sync byte or at the first 'ftyp', 'styp' or 'moof'
-// box.
+// stripFakeImageHeader removes the fake PNG, JPEG, GIF, BMP or WebP header some
+// CDNs put in front of TS segments as a crude disguise. The real TS or fMP4
+// payload starts at the first 0x47 sync byte or at the first 'ftyp', 'styp' or
+// 'moof' box.
 func stripFakeImageHeader(b []byte) []byte {
-	if len(b) < 8 {
+	if len(b) < 12 {
 		return b
 	}
 	isPNG := b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G'
 	isJPG := b[0] == 0xFF && b[1] == 0xD8
 	isGIF := b[0] == 'G' && b[1] == 'I' && b[2] == 'F'
 	isBMP := b[0] == 'B' && b[1] == 'M'
-	if !isPNG && !isJPG && !isGIF && !isBMP {
+	// some sources put a 1x1 WebP before every segment
+	isWEBP := string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP"
+	if !isPNG && !isJPG && !isGIF && !isBMP && !isWEBP {
 		return b
 	}
 	// TS: scan for 3 consecutive sync bytes 188 apart

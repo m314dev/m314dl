@@ -30,6 +30,14 @@ func TestStripFakeImageHeader(t *testing.T) {
 	if !bytes.Equal(got, ts) {
 		t.Fatalf("PNG header not stripped: %d vs %d bytes", len(got), len(ts))
 	}
+	// a 72-byte 1x1 WebP before the segment
+	webp := []byte("RIFF@\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00ALPH\x02\x00\x00\x00\x00\x00VP8 \x18\x00\x00\x000\x01\x00\x9d\x01*\x01\x00\x01\x00\x01@&%\xa4\x00\x03p\x00\xfe\xfd6h\x00")
+	if len(webp) != 72 {
+		t.Fatalf("test WebP is %d bytes, want 72", len(webp))
+	}
+	if got := stripFakeImageHeader(append(webp, ts...)); !bytes.Equal(got, ts) {
+		t.Fatalf("WebP header not stripped: %d vs %d bytes", len(got), len(ts))
+	}
 	// clean data untouched
 	if !bytes.Equal(stripFakeImageHeader(ts), ts) {
 		t.Fatal("clean TS modified")

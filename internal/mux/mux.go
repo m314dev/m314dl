@@ -98,6 +98,10 @@ func Mux(ffmpeg string, inputs []Input, outPath string) (warning string, err err
 		return "", nil
 	}
 	if err := runFFmpeg(ffmpeg, muxArgs(inputs, outPath, true)); err != nil {
+		// ffmpeg creates the output before it fails on the header. An empty
+		// file left behind reads as a finished download to whatever looks at
+		// the folder next.
+		os.Remove(outPath)
 		return "", first
 	}
 	return "a damaged frame in a source track stopped ffmpeg; muxed again with the corrupt packets dropped", nil
