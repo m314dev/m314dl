@@ -1,5 +1,6 @@
 ---
 title: m314dl documentation
+canonical_url: https://m314.dev/m314dl/
 ---
 
 # m314dl documentation
