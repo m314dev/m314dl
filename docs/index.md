@@ -163,6 +163,14 @@ with `-sub-external`. If a conversion fails, the raw subtitle file is kept so yo
 can recover it, even after the video and audio muxed fine and without
 `-keep-temp`.
 
+### Checking for missing time
+
+Some sources publish a video with parts cut out: every segment downloads, yet
+the timeline jumps ahead. `-strict-duration` reads the video's timestamps before
+the mux and fails the download when they skip more than 3 seconds, keeping the
+raw files. A jump at a marked discontinuity is allowed. It covers transport
+streams for now.
+
 ### Input and scraping
 
 - Input can be an HTTP(S) URL, as the first or the last argument; a local

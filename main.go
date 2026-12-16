@@ -77,6 +77,7 @@ type options struct {
 	liveLimit        time.Duration
 	liveFromStart    bool
 	noMux            bool
+	strictDuration   bool
 	keepTemp         bool
 	tempDir          string
 	noColor          bool
@@ -226,6 +227,7 @@ func run() error {
 	flag.DurationVar(&o.liveLimit, "live-duration", 0, "stop live recording after this duration (e.g. 1h30m)")
 	flag.BoolVar(&o.liveFromStart, "live-from-start", false, "live: download the whole DVR window instead of starting at the live edge")
 	flag.BoolVar(&o.noMux, "no-mux", false, "keep raw per-stream files, skip ffmpeg")
+	flag.BoolVar(&o.strictDuration, "strict-duration", false, "fail when the downloaded video skips more than 3s of time (transport streams)")
 	flag.StringVar(&o.ffmpegPath, "ffmpeg", "", "path to the ffmpeg binary (default: next to m314dl, then PATH)")
 	flag.BoolVar(&o.keepTemp, "keep", false, "keep temp stream files after mux")
 	flag.StringVar(&o.tempDir, "temp-dir", "", "directory for each download's temp folder (segments, part files, resume state); default: beside the output, as <name>.m314dl/")
@@ -656,7 +658,8 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 	// already written part of the output, and a live recording is open
 	// ended; those keep the mux for the end.
 	var streamer *mux.Streamer
-	streamable := !o.noMux && streamPar >= len(results) && !live
+	// -strict-duration looks at the finished video before anything is muxed.
+	streamable := !o.noMux && !o.strictDuration && streamPar >= len(results) && !live
 	for _, r := range results {
 		if r.st.Type == manifest.Subtitles || engine.Resuming(r.path) || engine.WholeFile(r.st) {
 			streamable = false
@@ -767,6 +770,30 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 	}
 	logv("phase subtitle-convert: %s", time.Since(tFinalize).Round(time.Millisecond))
 
+	if o.strictDuration && !live {
+		for _, r := range results {
+			if r.failed || r.st.Type != manifest.Video {
+				continue
+			}
+			n, skipped, err := engine.TimeGaps(r.path, strictGap)
+			if err != nil {
+				return err
+			}
+			// A marked discontinuity may jump on purpose (a stitched break).
+			// ponytail: allowed by count, not by position; pass the offsets
+			// down if a source ever has both kinds.
+			marked := 0
+			for _, seg := range r.st.Segments {
+				if seg.Discontinuity {
+					marked++
+				}
+			}
+			if n > marked {
+				return fmt.Errorf("-strict-duration: %d jumps in the video timeline, %s skipped in total; raw stream files kept in %s",
+					n, skipped.Round(time.Second), tempDir)
+			}
+		}
+	}
 	if o.noMux {
 		for i := range results {
 			r := &results[i]
@@ -1157,3 +1184,7 @@ func writeSubtitle(outPath, format string, cues []subs.Cue) (string, error) {
 	}
 	return outPath, subs.WriteSRT(outPath, cues)
 }
+
+// strictGap is the longest forward step in the video's timestamps that
+// -strict-duration lets pass.
+const strictGap = 3 * time.Second
