@@ -812,6 +812,16 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		}
 	}
 	if !muxed {
+		for i := range muxInputs {
+			clean, err := engine.CleanFakeWebP(muxInputs[i].Path)
+			if err != nil {
+				return err
+			}
+			if clean != "" {
+				logv("mux: %s carries fake WebP headers; muxing a cleaned copy", filepath.Base(muxInputs[i].Path))
+				muxInputs[i].Path = clean
+			}
+		}
 		muxWarning, err := mux.Mux(ffmpeg, muxInputs, outPath)
 		if err != nil {
 			j.warn("mux failed; raw stream files kept in %s", tempDir)
