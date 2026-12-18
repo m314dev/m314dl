@@ -1,5 +1,11 @@
 # m314dl: fast HLS and DASH downloader CLI
 
+[![Downloads](https://img.shields.io/github/downloads/m314dev/m314dl/total)](https://github.com/m314dev/m314dl/releases)
+[![Go version](https://img.shields.io/github/go-mod/go-version/m314dev/m314dl)](go.mod)
+[![License: MIT](https://img.shields.io/github/license/m314dev/m314dl)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/m314dev/m314dl?style=flat)](https://github.com/m314dev/m314dl/stargazers)
+[![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-5c7cfa)](#install)
+
 <p align="center"><img src="docs/banner.svg" width="100%" alt="m314dl: a command-line HLS and DASH downloader that downloads, decrypts and muxes a stream in one pass. One Go binary, no mp4decrypt. HLS, DASH and Smooth Streaming; CENC and cbcs decrypted in flight; live recording; restream as HLS, TS or DASH."></p>
 
 **A fast command-line HLS and DASH downloader in one Go binary.** m314dl is a
@@ -8,16 +14,6 @@ content with keys you supply in the
 same pass as the download (no `mp4decrypt`, no `shaka-packager` step), records
 live streams, downloads IPTV M3U lists, and can re-serve a stream as live HLS,
 MPEG-TS or DASH for other players.
-
-[![Latest release](https://img.shields.io/github/v/release/m314dev/m314dl?label=release)](https://github.com/m314dev/m314dl/releases)
-[![Downloads](https://img.shields.io/github/downloads/m314dev/m314dl/total)](https://github.com/m314dev/m314dl/releases)
-[![Go version](https://img.shields.io/github/go-mod/go-version/m314dev/m314dl)](go.mod)
-[![License: MIT](https://img.shields.io/github/license/m314dev/m314dl)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/m314dev/m314dl?style=flat)](https://github.com/m314dev/m314dl/stargazers)
-[![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-5c7cfa)](#install)
-[![Homebrew](https://img.shields.io/badge/brew-m314dev%2Ftap-f9a03f?logo=homebrew&logoColor=white)](#install)
-[![Scoop](https://img.shields.io/badge/scoop-m314dev%2Fbucket-4f9bd9)](#install)
-[![Docker](https://img.shields.io/badge/docker-ghcr.io%2Fm314dev%2Fm314dl-2496ed?logo=docker&logoColor=white)](#install)
 
 ```sh
 m314dl -o out.mp4 https://example.com/master.m3u8            # download an HLS stream
@@ -115,7 +111,7 @@ Run `m314dl -h` for all flags.
 ## What it does
 
 | | |
-|---|---|
+| --- | --- |
 | Inputs | HLS (`.m3u8`, TS and fMP4), DASH (`.mpd`), Smooth Streaming (`.ism/Manifest`), plain files, IPTV M3U lists, web pages with a stream URL in them, copy-as-curl commands |
 | Decryption | CENC, cbcs, cens and cbc1 (ISO/IEC 23001-7), HLS AES-128 and SAMPLE-AES, BBTS; all in process, per segment, while downloading |
 | Live | records from the live edge or the whole DVR window, with a time limit, deduped across refreshes, and a clean stop on Ctrl-C |
@@ -136,7 +132,7 @@ N_m3u8DL-RE 0.6.0 (beta build of June 2026).
 <img src="docs/bench.svg" width="100%" alt="Grouped bar chart of the five benchmark cases: m314dl takes 0.48 to 0.53 seconds, vsd 1.07 to 1.52 seconds, N_m3u8DL-RE 0.75 to 1.92 seconds, slowest on DASH CENC">
 
 | Case | **m314dl** | vsd 0.5.0 | N_m3u8DL-RE 0.6.0 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | HLS TS (VOD) | **0.50 s** | 1.07 s | 0.79 s |
 | HLS fMP4 (VOD) | **0.53 s** | 1.13 s | 0.75 s |
 | DASH clear (VOD) | **0.48 s** | 1.47 s | 1.08 s |
