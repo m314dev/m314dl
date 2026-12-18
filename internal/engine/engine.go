@@ -1196,7 +1196,10 @@ func downloadSingleFile(ctx context.Context, cfg Config, st *manifest.Stream, ou
 	if cfg.Progress != nil {
 		cfg.Progress.AddTotal(1)
 		if resp.ContentLength > 0 {
-			cfg.Progress.SetKnownBytes(offset + resp.ContentLength)
+			// One sized segment like any other. A total of its own would
+			// stand in for the whole job, and a small subtitle file next to
+			// a long video then showed 100% from the first second.
+			cfg.Progress.AddSized(resp.ContentLength)
 		}
 	}
 	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY, 0o644)

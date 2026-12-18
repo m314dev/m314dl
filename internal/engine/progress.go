@@ -17,11 +17,10 @@ import (
 // Progress adds up the counters of every stream downloading at the same time.
 // Speed is measured over the last 5 seconds, so it is not a lifetime average.
 type Progress struct {
-	total      atomic.Int64
-	done       atomic.Int64
-	bytes      atomic.Int64
-	knownBytes atomic.Int64
-	conns      atomic.Int64 // segment fetches in flight right now
+	total atomic.Int64
+	done  atomic.Int64
+	bytes atomic.Int64
+	conns atomic.Int64 // segment fetches in flight right now
 	// Segments whose size is known (from the response headers as soon as the
 	// fetch starts, or from the byte count when it ends) and their combined
 	// size give the per segment average the percentage and ETA are projected
@@ -54,9 +53,8 @@ func NewProgress(live bool, interval time.Duration) *Progress {
 	return &Progress{live: live, start: time.Now(), interval: interval}
 }
 
-func (p *Progress) AddTotal(n int64)      { p.total.Add(n) }
-func (p *Progress) AddDone(n int64)       { p.done.Add(n) }
-func (p *Progress) SetKnownBytes(n int64) { p.knownBytes.Store(n) }
+func (p *Progress) AddTotal(n int64) { p.total.Add(n) }
+func (p *Progress) AddDone(n int64)  { p.done.Add(n) }
 
 // AddConns adjusts the in-flight fetch count shown on the terminal line.
 func (p *Progress) AddConns(n int64) { p.conns.Add(n) }
@@ -181,11 +179,11 @@ func (p *Progress) Line() string {
 func (p *Progress) estimate(done, total, bytes int64, speed float64) (pct float64, eta string, estTotal int64) {
 	eta = "?"
 	ss, sb := p.sizedSegs.Load(), p.sizedBytes.Load()
-	proj := p.knownBytes.Load()
-	if proj == 0 && total > 0 && ss > 0 {
+	var proj int64
+	if total > 0 && ss > 0 {
 		proj = int64(float64(sb) / float64(ss) * float64(total))
 	}
-	if p.knownBytes.Load() > 0 || enoughDone(ss, total) {
+	if enoughDone(ss, total) {
 		estTotal = proj
 	}
 	switch {

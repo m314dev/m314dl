@@ -164,3 +164,19 @@ func TestProgressLineWriterCountsColumnsNotBytes(t *testing.T) {
 		t.Fatalf("previous = %d columns, want 7", w.previous)
 	}
 }
+
+// A subtitle that arrives as one small file must not set the scale for a
+// video of many segments in the same job.
+func TestEstimateSmallFileBesideSegments(t *testing.T) {
+	p := NewProgress(false, 0)
+	p.AddTotal(1001)
+	p.AddSized(80_000) // the subtitle, whole
+	p.AddDone(1)
+	for i := 0; i < 10; i++ {
+		p.AddSized(1_000_000)
+	}
+	pct, _, _ := p.estimate(1, 1001, 5_000_000, 0)
+	if pct > 5 {
+		t.Fatalf("pct = %.1f, want under 5", pct)
+	}
+}

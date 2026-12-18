@@ -208,10 +208,14 @@ const maxRedirects = 10
 // finds a key, and a clear one reports the source as unavailable.
 //
 // A downloader has no business inventing a Referer the caller did not set, so
-// the header is always removed. Any header the caller did set is still carried
-// through the redirect.
+// Go's is always removed. A Referer the caller did set is carried through the
+// redirect like any other header: some sources redirect to a host that answers
+// 403 without it.
 func noReferer(req *http.Request, via []*http.Request) error {
 	req.Header.Del("Referer")
+	if ref := via[0].Header.Get("Referer"); ref != "" {
+		req.Header.Set("Referer", ref)
+	}
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)
 	}

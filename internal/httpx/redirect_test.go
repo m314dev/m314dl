@@ -75,3 +75,30 @@ func TestRedirectLoopStops(t *testing.T) {
 		t.Fatal("an endless redirect loop was followed forever")
 	}
 }
+
+// A Referer the caller set must survive the redirect: some sources redirect to
+// a host that refuses a request without it.
+func TestRedirectKeepsCallerReferer(t *testing.T) {
+	var saw string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, "/next", http.StatusMovedPermanently)
+		case "/next":
+			if saw = r.Header.Get("Referer"); saw != "https://site.example/" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte("#EXTM3U"))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(Options{Retries: 1, Headers: map[string]string{"Referer": "https://site.example/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.FetchBytes(context.Background(), srv.URL+"/start", ""); err != nil {
+		t.Fatalf("fetch: %v (Referer seen: %q)", err, saw)
+	}
+}
