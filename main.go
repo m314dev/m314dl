@@ -742,6 +742,10 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 			continue
 		}
 		subPath, err := convertSubtitle(r.path, o.subFormat, ffmpeg)
+		if errors.Is(err, errBlankSubtitle) {
+			j.say("subtitle %s is empty at the source; skipped", r.st.ID)
+			continue
+		}
 		if err != nil {
 			keepRaw[r.path] = true
 			j.warn("subtitle %s conversion failed (%v); keeping raw file %s", r.st.ID, err, r.path)
@@ -1187,6 +1191,9 @@ func convertSubtitle(rawPath, format, ffmpeg string) (string, error) {
 	if kind == subs.KindFMP4 {
 		cues, err = subs.ParseWVTT(b)
 		if err == nil {
+			if len(cues) == 0 {
+				return "", errBlankSubtitle // only empty samples
+			}
 			return writeSubtitle(outPath, format, cues)
 		}
 		if !errors.Is(err, mp4.ErrTrackNotFound) {
@@ -1216,8 +1223,15 @@ func convertSubtitle(rawPath, format, ffmpeg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(cues) == 0 && subs.Blank(b) {
+		return "", errBlankSubtitle
+	}
 	return writeSubtitle(outPath, format, cues)
 }
+
+// errBlankSubtitle is a track the source sends with no cue in it at all, a
+// placeholder: there is nothing to convert, and nothing to keep for recovery.
+var errBlankSubtitle = errors.New("no cues at the source")
 
 func writeSubtitle(outPath, format string, cues []subs.Cue) (string, error) {
 	if len(cues) == 0 {

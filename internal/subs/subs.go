@@ -50,6 +50,15 @@ func Sniff(b []byte) Kind {
 	return KindUnknown
 }
 
+// cueMarkRe finds anything a cue could be made of: a VTT or SRT timing line,
+// or a TTML paragraph, span or begin time, with or without a namespace prefix.
+var cueMarkRe = regexp.MustCompile(`-->|<(?:\w+:)?(?:p|span)\b|begin=`)
+
+// Blank reports whether a VTT, SRT or TTML payload holds no cue at all, as a
+// source's placeholder track does: headers, styling and nothing to show. Zero
+// parsed cues from a payload that is not blank means the parser missed them.
+func Blank(b []byte) bool { return !cueMarkRe.Match(b) }
+
 // Parse extracts cues from concatenated VTT or TTML segment payloads.
 func Parse(b []byte, kind Kind) ([]Cue, error) {
 	switch kind {

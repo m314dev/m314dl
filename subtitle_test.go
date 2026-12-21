@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -78,6 +79,39 @@ func TestConvertWrappedTTMLWithoutFFmpeg(t *testing.T) {
 	}
 	if _, err := convertSubtitle(raw, "srt", ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A placeholder track the source sends with no cues (an EBU-TT document per
+// segment with an empty body, or WebVTT headers alone) is blank, not a failed
+// conversion: nothing is kept. One the parser misses still fails.
+func TestConvertBlankSubtitle(t *testing.T) {
+	doc := `<?xml version="1.0"?><tt:tt xmlns:tt="http://www.w3.org/ns/ttml" ttp:timeBase="media"><tt:head><tt:styling><tt:style xml:id="s0"/></tt:styling></tt:head><tt:body><tt:div/></tt:body></tt:tt>`
+	vtt := "WEBVTT\t#Elemental Media Engine(TM) 2.1.3.0\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n"
+	missed := `<tt:tt><tt:body><tt:div><tt:p begin="00:00:01.000" end="00:00:02.000">hi</tt:p></tt:div></tt:body></tt:tt>`
+	stpp := func(doc string) []byte {
+		var b []byte
+		for range 3 {
+			b = append(b, mp4.Box("styp", []byte("iso6"))...)
+			b = append(b, mp4.Box("mdat", []byte(doc))...)
+		}
+		return b
+	}
+	for name, tc := range map[string]struct {
+		payload []byte
+		blank   bool
+	}{
+		"empty stpp":   {stpp(doc), true},
+		"empty vtt":    {[]byte(vtt + vtt), true},
+		"missed stpp":  {stpp(missed), false},
+		"unrecognized": {[]byte("garbage"), false},
+	} {
+		raw := filepath.Join(t.TempDir(), "track.rawsub")
+		os.WriteFile(raw, tc.payload, 0o600)
+		_, err := convertSubtitle(raw, "srt", "")
+		if got := errors.Is(err, errBlankSubtitle); got != tc.blank || err == nil {
+			t.Errorf("%s: err %v, want blank %v", name, err, tc.blank)
+		}
 	}
 }
 
