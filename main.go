@@ -823,7 +823,9 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		if len(sidecars) == 0 {
 			return fmt.Errorf("no streams selected to write")
 		}
-		os.Remove(tempDir)
+		if !o.keepTemp {
+			cleanupTempDir(tempDir, keepRaw)
+		}
 		j.say("%s (subtitles only)", ui.Paint(ui.Green, "done"))
 		return nil
 	}
@@ -860,15 +862,7 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		logv("phase mux: %s (%d inputs)", time.Since(tMux).Round(time.Millisecond), len(muxInputs))
 	}
 	if !o.keepTemp {
-		var temporary []string
-		for _, in := range muxInputs {
-			temporary = append(temporary, in.Path)
-		}
-		for _, r := range results { // the raw subtitle payloads too
-			temporary = append(temporary, r.path)
-		}
-		cleanupTempFiles(temporary, keepRaw)
-		os.Remove(tempDir) // the folder stays if a raw subtitle was kept for recovery
+		cleanupTempDir(tempDir, keepRaw)
 	}
 	j.say("%s %s%s", ui.Paint(ui.Green, "done:"), outPath, j.summary(prog, outPath))
 	return nil
@@ -952,15 +946,19 @@ func moveFile(src, dst string) error {
 // rename is os.Rename; a test swaps it to act out a rename across disks.
 var rename = os.Rename
 
-// cleanupTempFiles removes the temp files that are no longer needed. It keeps
-// a raw subtitle whose conversion failed, because the warning promised that
-// file can be recovered.
-func cleanupTempFiles(paths []string, preserve map[string]bool) {
-	for _, path := range paths {
-		if !preserve[path] {
-			os.Remove(path)
+// cleanupTempDir empties a finished download's folder and removes it. The
+// folder is this download's alone, so everything in it goes: the raw streams,
+// and the part files and checkpoint of a subtitle that failed and was skipped.
+// Only a raw subtitle whose conversion failed stays, with the folder, because
+// the warning promised that file can be recovered.
+func cleanupTempDir(dir string, keep map[string]bool) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if p := filepath.Join(dir, e.Name()); !keep[p] {
+			os.RemoveAll(p)
 		}
 	}
+	os.Remove(dir)
 }
 
 // interruptHandler makes the first Ctrl-C or SIGTERM stop the download

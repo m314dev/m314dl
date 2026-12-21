@@ -81,22 +81,31 @@ func TestConvertWrappedTTMLWithoutFFmpeg(t *testing.T) {
 	}
 }
 
+// A finished download's folder is emptied, the part files and checkpoint of
+// a skipped subtitle included, except for a raw subtitle whose conversion
+// failed; with nothing to keep the folder goes too.
 func TestCleanupPreservesFailedSubtitle(t *testing.T) {
 	dir := t.TempDir()
-	paths := []string{filepath.Join(dir, "video.mp4"), filepath.Join(dir, "good.rawsub"), filepath.Join(dir, "bad.rawsub")}
+	paths := []string{filepath.Join(dir, "video.mp4"), filepath.Join(dir, "good.rawsub"),
+		filepath.Join(dir, "skipped.rawsub.part3"), filepath.Join(dir, "skipped.rawsub.m314dl-state"), filepath.Join(dir, "bad.rawsub")}
 	for _, path := range paths {
 		if err := os.WriteFile(path, []byte("raw"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cleanupTempFiles(paths, map[string]bool{paths[2]: true})
-	for _, path := range paths[:2] {
+	bad := paths[len(paths)-1]
+	cleanupTempDir(dir, map[string]bool{bad: true})
+	for _, path := range paths[:len(paths)-1] {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("temporary file not removed: %s (%v)", path, err)
 		}
 	}
-	if b, err := os.ReadFile(paths[2]); err != nil || string(b) != "raw" {
+	if b, err := os.ReadFile(bad); err != nil || string(b) != "raw" {
 		t.Fatalf("failed subtitle was not preserved: %v", err)
+	}
+	cleanupTempDir(dir, nil)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("folder kept with nothing to keep: %v", err)
 	}
 }
 
