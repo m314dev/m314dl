@@ -93,18 +93,18 @@ func Mux(ffmpeg string, inputs []Input, outPath string) (warning string, err err
 	if len(inputs) == 0 {
 		return "", fmt.Errorf("mux: no inputs")
 	}
-	first := runFFmpeg(ffmpeg, muxArgs(inputs, outPath, false))
-	if first == nil {
-		return "", nil
+	// ffmpeg writes beside the output under a temp name, and the file takes
+	// its real name only when whole: a half written or empty file must not
+	// read as a finished download to whatever looks at the folder next.
+	tmp := streamTempPath(outPath)
+	defer os.Remove(tmp) // left only by a failed run
+	if first := runFFmpeg(ffmpeg, muxArgs(inputs, tmp, false)); first != nil {
+		if runFFmpeg(ffmpeg, muxArgs(inputs, tmp, true)) != nil {
+			return "", first
+		}
+		warning = "a damaged frame in a source track stopped ffmpeg; muxed again with the corrupt packets dropped"
 	}
-	if err := runFFmpeg(ffmpeg, muxArgs(inputs, outPath, true)); err != nil {
-		// ffmpeg creates the output before it fails on the header. An empty
-		// file left behind reads as a finished download to whatever looks at
-		// the folder next.
-		os.Remove(outPath)
-		return "", first
-	}
-	return "a damaged frame in a source track stopped ffmpeg; muxed again with the corrupt packets dropped", nil
+	return warning, os.Rename(tmp, outPath)
 }
 
 func runFFmpeg(ffmpeg string, args []string) error {

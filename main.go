@@ -750,7 +750,7 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		if o.subExternal {
 			sidecar := sidecarSubPath(outPath, r.st, o.subFormat, subSidecars)
 			subSidecars[sidecar] = true
-			if err := os.Rename(subPath, sidecar); err != nil {
+			if err := moveFile(subPath, sidecar); err != nil {
 				keepRaw[r.path] = true
 				j.warn("could not place sidecar subtitle (%v); keeping %s", err, subPath)
 				continue
@@ -908,9 +908,49 @@ func adoptOldTempFiles(outPath, tempDir string) {
 		if os.MkdirAll(tempDir, 0o755) != nil {
 			return
 		}
-		os.Rename(filepath.Join(dir, name), filepath.Join(tempDir, strings.TrimPrefix(name, prefix)))
+		moveFile(filepath.Join(dir, name), filepath.Join(tempDir, strings.TrimPrefix(name, prefix)))
 	}
 }
+
+// moveFile renames src to dst. A rename cannot cross filesystems (-temp-dir on
+// another disk than -o), so when it fails the file is copied into dst's folder
+// under a temporary name, flushed to disk, renamed into place, and only then
+// is src removed. Any failure keeps src and leaves nothing at dst.
+func moveFile(src, dst string) error {
+	if rename(src, dst) == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	tmp := dst + ".copying"
+	out, err := os.Create(tmp)
+	if err != nil {
+		in.Close()
+		return err
+	}
+	_, err = io.Copy(out, in)
+	in.Close()
+	if err == nil {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	os.Remove(src) // dst is whole; a leftover src only costs space
+	return nil
+}
+
+// rename is os.Rename; a test swaps it to act out a rename across disks.
+var rename = os.Rename
 
 // cleanupTempFiles removes the temp files that are no longer needed. It keeps
 // a raw subtitle whose conversion failed, because the warning promised that
@@ -1021,13 +1061,20 @@ func (j job) downloadFile(ctx context.Context, cancel context.CancelFunc, st *ma
 			return err
 		}
 	}
+	// With -temp-dir the file grows in that folder beside its checkpoint, which
+	// is rewritten four times a second, and moves to the output once whole. A
+	// busy output disk then sees one file arrive. A download already under way
+	// in place, or a finished file, stays where it is.
+	if o.tempDir != "" && !engine.Resuming(writePath) {
+		writePath = filepath.Join(tempDir, filepath.Base(writePath))
+	}
 	err := engine.DownloadFile(ctx, engine.Config{Client: j.client, Threads: j.threads, Progress: prog, Verbose: j.logv, PartDir: tempDir}, st, writePath)
 	stopProg()
 	if err != nil {
 		return err
 	}
 	if writePath != outPath {
-		if err := os.Rename(writePath, outPath); err != nil {
+		if err := moveFile(writePath, outPath); err != nil {
 			return err
 		}
 	}

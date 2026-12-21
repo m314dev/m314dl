@@ -106,6 +106,9 @@ H.264) works too when you supply the key.
   output directory never fills with part files. `-temp-dir DIR` puts the folder
   under DIR instead (a scratch disk, say); its name then carries a hash of the
   output path, so same-named outputs in different directories don't share one.
+  A direct file then downloads there too. DIR may sit on another disk than
+  the output: what reaches the output folder is the mux, or one copy of the
+  finished file or subtitle, written under a temp name and renamed when whole.
 - 16 requests in flight by default, backing off on 429 and 5xx and honoring
   `Retry-After`. `-t N` pins another count; `-t 0` tunes the number to the
   network instead (AIMD, 4 to 64).
