@@ -52,6 +52,7 @@ type clientState struct {
 	retries int
 	limits  idleLimits
 	retired atomic.Bool // Replace has put another set in its place
+	slow    atomic.Bool // the last live playlist took longer than limits.live
 }
 
 // idleLimits is how long a request may wait for its next byte before it is
@@ -371,14 +372,28 @@ func (c *Client) FetchBytes(ctx context.Context, rawURL, rangeHdr string) ([]byt
 // FetchLive is FetchBytes for the playlist or manifest of a live stream. It
 // stops retrying once Replace is called: the source has most likely changed
 // with the transport, and the caller has to read its new link.
+//
+// A first wait past the live limit is most likely a lost connection. A second
+// one is a source or proxy that is only slow, and giving up on it every time
+// would leave the channel with nothing: it gets the longer limit until it
+// answers in time again.
 func (c *Client) FetchLive(ctx context.Context, rawURL string) (body []byte, finalURL string, err error) {
 	finalURL = rawURL
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	s := c.s.Load()
+	patient := s.slow.Load()
 	_, err = c.retry(ctx, func() error {
+		idle, start := s.limits.live, time.Now()
+		if patient {
+			idle = s.limits.fetch
+		}
 		var err error
-		body, finalURL, err = c.fetchOnce(ctx, rawURL, "", s.limits.live)
+		body, finalURL, err = c.fetchOnce(ctx, rawURL, "", idle)
+		if late := time.Since(start) > s.limits.live; late || err == nil {
+			patient = late
+			s.slow.Store(late)
+		}
 		if err != nil && s.retired.Load() {
 			stop()
 		}

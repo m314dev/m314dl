@@ -14,7 +14,7 @@ import (
 // channel waits for it with nothing to play. One that is slow but moving, or
 // whose caller is pausing, must be left alone.
 func TestSilentConnectionIsGivenUp(t *testing.T) {
-	var asked atomic.Int32
+	var asked, lateAsked atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/silent-once": // headers and half a body, then nothing
@@ -23,6 +23,10 @@ func TestSilentConnectionIsGivenUp(t *testing.T) {
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
 			}
+		case "/late": // answers, but only after the live limit
+			lateAsked.Add(1)
+			time.Sleep(500 * time.Millisecond)
+			w.Write([]byte("late"))
 		case "/never":
 			<-r.Context().Done()
 		case "/slow": // a byte at a time, for longer than any limit
@@ -48,6 +52,18 @@ func TestSilentConnectionIsGivenUp(t *testing.T) {
 	}
 	if b, _, err := c.FetchLive(ctx, srv.URL+"/slow"); err != nil || len(b) != 10 {
 		t.Fatalf("a slow playlist was cut: %d bytes, %v", len(b), err)
+	}
+
+	// A proxy that always answers late is waited for: the first playlist costs
+	// one try given up, the ones after it none.
+	c = client()
+	for range 3 {
+		if b, _, err := c.FetchLive(ctx, srv.URL+"/late"); err != nil || string(b) != "late" {
+			t.Fatalf("a playlist that is always late: %q %v, want it waited for", b, err)
+		}
+	}
+	if n := lateAsked.Load(); n != 4 {
+		t.Fatalf("asked %d times for 3 late playlists, want 4", n)
 	}
 
 	// On a transport that was replaced, silence ends a request that had no
