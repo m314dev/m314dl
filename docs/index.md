@@ -203,8 +203,10 @@ streams for now.
 - Custom headers (sent verbatim), Netscape `cookies.txt`, and HTTP or SOCKS
   proxies with auth.
 - Once a day it checks GitHub for a newer release and prints a one-line notice
-  if you're behind. The check never blocks a download. `-no-update-check` or
-  `M314DL_NO_UPDATE_CHECK=1` turns it off.
+  if you're behind. The check never blocks a download. In a terminal the
+  notice also shows after `-version` and after the help text; a script that
+  captures the output gets neither the notice nor the wait. `-no-update-check`
+  or `M314DL_NO_UPDATE_CHECK=1` turns it off.
 
 ## Track selection
 

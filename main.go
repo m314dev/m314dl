@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/term"
 
 	"github.com/m314dev/m314dl/internal/curl"
 	"github.com/m314dev/m314dl/internal/engine"
@@ -257,7 +258,10 @@ func run() error {
 	flag.StringVar(&o.workerMediaKey, "worker-media-secret", os.Getenv("M314_WORKER_MEDIA_SECRET"), "-worker: require exp and sig on media URLs, sig = hex(HMAC-SHA256(secret, path+\"\\n\"+exp)); default $M314_WORKER_MEDIA_SECRET (empty = media is open)")
 	flag.IntVar(&o.workerMaxChan, "worker-max-channels", 32, "-worker: max concurrent channels; further starts get 503 (0 = unlimited)")
 	showVersion := flag.Bool("version", false, "print version")
-	flag.Usage = func() { printUsage(flag.CommandLine.Output()) }
+	flag.Usage = func() {
+		printUsage(flag.CommandLine.Output())
+		noticeNow(&o)
+	}
 	// Flags may come before or after the URL. Go's flag package stops parsing at
 	// the first argument that is not a flag, so parse in a loop: keep the
 	// positional argument it stopped on and parse the rest again. Flags before,
@@ -276,6 +280,7 @@ func run() error {
 	}
 	if *showVersion {
 		fmt.Println("m314dl", version)
+		noticeNow(&o)
 		return nil
 	}
 	ui.Setup(o.noColor)
@@ -329,7 +334,7 @@ func run() error {
 
 	// Tell the user when a newer release exists. The check runs in the background
 	// and its notice prints when run() returns, so it never delays the download.
-	defer printUpdateNotice(startUpdateCheck(&o))
+	defer printUpdateNotice(startUpdateCheck(&o), 300*time.Millisecond)
 
 	logv := func(format string, args ...any) {
 		if o.verbose {
@@ -1125,10 +1130,21 @@ func startUpdateCheck(o *options) <-chan string {
 	return ch
 }
 
+// noticeNow is the update notice for a run that ends at once: -version, or the
+// usage text. A download hides the check behind its own work, and these have
+// nothing to hide it behind, so they wait for it a little longer. That wait
+// and the extra line are only for a person at a terminal. A script that asks
+// for the version gets neither.
+func noticeNow(o *options) {
+	if term.IsTerminal(int(os.Stderr.Fd())) {
+		printUpdateNotice(startUpdateCheck(o), time.Second)
+	}
+}
+
 // printUpdateNotice prints the "new version" line if the check found one. It
-// waits only briefly, so a slow network never holds up the exit. A check that
-// has not finished in time reports on the next run instead.
-func printUpdateNotice(ch <-chan string) {
+// waits no longer than wait, so a slow network never holds up the exit. A
+// check that has not finished in time reports on a later run instead.
+func printUpdateNotice(ch <-chan string, wait time.Duration) {
 	if ch == nil {
 		return
 	}
@@ -1137,7 +1153,7 @@ func printUpdateNotice(ch <-chan string) {
 		if tag != "" {
 			fmt.Fprintf(os.Stderr, "\nA newer version %s is available (you have %s): %s\n", tag, version, update.Page)
 		}
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(wait):
 	}
 }
 
