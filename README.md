@@ -56,6 +56,9 @@ scoop install m314dl
 go install github.com/m314dev/m314dl@latest
 ```
 
+A binary you downloaded yourself updates in place with `m314dl -u`. An install
+from a package manager updates through that.
+
 m314dl needs `ffmpeg` to mux: on your PATH, next to the binary, or given with
 `-ffmpeg <path>`. The Docker image already has it:
 

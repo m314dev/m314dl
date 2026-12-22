@@ -215,6 +215,12 @@ streams for now.
   notice also shows after `-version` and after the help text; a script that
   captures the output gets neither the notice nor the wait. `-no-update-check`
   or `M314DL_NO_UPDATE_CHECK=1` turns it off.
+- `m314dl -u` updates the program itself: it downloads the latest release for
+  your system, checks it against the release's published SHA-256, and replaces
+  its own file. Nothing changes when the download fails or does not match. It
+  needs the right to write where the program lives, so a copy in a system
+  folder needs `sudo`. If you installed through a package manager or run the
+  Docker image, update through that instead.
 
 ## Track selection
 

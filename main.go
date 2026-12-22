@@ -71,6 +71,7 @@ type options struct {
 	insecure         bool
 	retries          int
 	noUpdateCheck    bool
+	selfUpdate       bool
 	listOnly         bool
 	sv, sa, ss       string
 	adKeywords       multiFlag
@@ -175,7 +176,7 @@ func printUsage(w io.Writer) {
 		{"rpc", "ADDRESS"}, {"rpc-secret", "TOKEN"}, {"rpc-max-jobs", "N"}, {"rpc-retain", "DURATION"},
 		{"worker", "ADDRESS"}, {"worker-secret", "TOKEN"}, {"worker-media-secret", "SECRET"}, {"worker-max-channels", "N"},
 	})
-	printUsageSection(w, "Other", []helpOption{{"no-color", ""}, {"no-update-check", ""}, {"version", ""}})
+	printUsageSection(w, "Other", []helpOption{{"no-color", ""}, {"no-update-check", ""}, {"u", ""}, {"version", ""}})
 }
 
 func printUsageSection(w io.Writer, title string, options []helpOption) {
@@ -212,6 +213,7 @@ func run() error {
 	flag.Var(&o.headers, "H", "custom header 'Key: Value' (repeatable)")
 	flag.StringVar(&o.curl, "curl", "", "take the URL and headers from a copy-as-curl command: a file path, '-' for stdin, or the command itself. For a browser copy-as-curl use a file or stdin — its quotes break an inline shell argument. -H overrides its headers")
 	flag.BoolVar(&o.noUpdateCheck, "no-update-check", false, "don't check GitHub for a newer release (also M314DL_NO_UPDATE_CHECK=1)")
+	flag.BoolVar(&o.selfUpdate, "u", false, "update m314dl itself to the latest release, then exit")
 	flag.StringVar(&o.cookies, "cookies", "", "Netscape cookies.txt file")
 	flag.StringVar(&o.proxy, "proxy", "", "proxy URL (http://, socks5://, user:pass@ ok)")
 	flag.BoolVar(&o.insecure, "insecure", false, "skip TLS certificate verification")
@@ -284,6 +286,9 @@ func run() error {
 		fmt.Println("m314dl", version)
 		noticeNow(&o)
 		return nil
+	}
+	if o.selfUpdate {
+		return selfUpdate()
 	}
 	ui.Setup(o.noColor)
 	hls.AppendURLParams = o.appendURLParams
@@ -1153,6 +1158,34 @@ func startUpdateCheck(o *options) <-chan string {
 	return ch
 }
 
+// selfUpdate is -u: replace this program's own file with the latest release.
+func selfUpdate() error {
+	if version == "dev" {
+		return fmt.Errorf("-u: this is a source build with no release version to compare; update it from the source")
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe) // replace the real file, not a link to it
+	}
+	if err != nil {
+		return fmt.Errorf("-u: cannot find this program's own file: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	latest, updated, err := update.Apply(ctx, version, exe, func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+	})
+	if err != nil {
+		return fmt.Errorf("-u: %w", err)
+	}
+	if !updated {
+		fmt.Printf("m314dl %s is already the latest version\n", version)
+		return nil
+	}
+	fmt.Printf("updated m314dl %s to %s (%s)\n", version, latest, exe)
+	return nil
+}
+
 // noticeNow is the update notice for a run that ends at once: -version, or the
 // usage text. A download hides the check behind its own work, and these have
 // nothing to hide it behind, so they wait for it a little longer. That wait
@@ -1174,7 +1207,7 @@ func printUpdateNotice(ch <-chan string, wait time.Duration) {
 	select {
 	case tag := <-ch:
 		if tag != "" {
-			fmt.Fprintf(os.Stderr, "\nA newer version %s is available (you have %s): %s\n", tag, version, update.Page)
+			fmt.Fprintf(os.Stderr, "\nA newer version %s is available (you have %s). Run \"m314dl -u\" to update, or get it from %s\n", tag, version, update.Page)
 		}
 	case <-time.After(wait):
 	}
