@@ -48,8 +48,9 @@ const (
 )
 
 // StartStream starts ffmpeg for inputs, each fed through the writer that
-// Writer returns, muxing into outPath.
-func StartStream(ffmpeg string, inputs []Input, outPath string) (*Streamer, error) {
+// Writer returns, muxing into outPath. files are inputs already whole on disk
+// (imported subtitles); ffmpeg reads them itself, after the fed ones.
+func StartStream(ffmpeg string, inputs []Input, outPath string, files ...Input) (*Streamer, error) {
 	s := &Streamer{tmp: streamTempPath(outPath), final: outPath, exit: make(chan error, 1), started: make(chan struct{})}
 	fed := make([]Input, len(inputs))
 	for i, in := range inputs {
@@ -64,7 +65,7 @@ func StartStream(ffmpeg string, inputs []Input, outPath string) (*Streamer, erro
 		fed[i].Path = "tcp://" + ln.Addr().String()
 		go si.drain()
 	}
-	s.cmd = exec.Command(ffmpeg, muxArgs(fed, s.tmp, false)...)
+	s.cmd = exec.Command(ffmpeg, muxArgs(append(fed, files...), s.tmp, false)...)
 	s.cmd.Stderr = &s.stderr
 	// Starting a process takes tens of milliseconds on Windows; the download
 	// need not wait for it.

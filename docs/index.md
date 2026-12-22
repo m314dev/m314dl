@@ -166,6 +166,14 @@ with `-sub-external`. If a conversion fails, the raw subtitle file is kept so yo
 can recover it, even after the video and audio muxed fine and without
 `-keep-temp`.
 
+`-sub-import PATH` muxes a subtitle file you already have into the output as a
+track, in the same mux as the download, so no second pass over the file is
+needed. Add a language with `-sub-import PATH:lang=ar`, and repeat the flag for
+more files. The first imported file becomes the default subtitle track, ahead
+of any subtitles from the manifest. A missing or empty file is skipped with a
+warning, and your files are never deleted. The flag does nothing with `-no-mux`
+or `-sub-external`.
+
 ### Checking for missing time
 
 Some sources publish a video with parts cut out: every segment downloads, yet

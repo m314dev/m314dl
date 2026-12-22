@@ -84,6 +84,7 @@ type options struct {
 	noColor          bool
 	subFormat        string
 	subExternal      bool
+	subImport        multiFlag
 	ffmpegPath       string
 	verbose          bool
 	timeout          time.Duration
@@ -237,6 +238,7 @@ func run() error {
 	flag.StringVar(&o.bbtsKey, "bbts-key", "", "16-byte AES key (32 hex) for BBTS-encrypted MPEG-TS segments; the per-segment IV is read from the stream's SDT")
 	flag.StringVar(&o.subFormat, "sub-format", "srt", "subtitle output: srt or vtt")
 	flag.BoolVar(&o.subExternal, "sub-external", false, "write subtitles as sidecar files next to the output instead of muxing them in")
+	flag.Var(&o.subImport, "sub-import", "subtitle file to mux in as a track, 'PATH' or 'PATH:lang=ar' (repeatable; the first becomes the default subtitle)")
 	flag.BoolVar(&o.verbose, "v", false, "verbose logging")
 	flag.DurationVar(&o.timeout, "timeout", 0, "per-request timeout (default none; retries handle stalls)")
 	flag.DurationVar(&o.progressInterval, "progress-interval", 0, "progress refresh interval, e.g. 500ms (default: 1s on a TTY, 5s when piped)")
@@ -670,13 +672,19 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 			streamable = false
 		}
 	}
+	// Subtitle files handed in with -sub-import. They are the caller's files:
+	// muxed, never cleaned up.
+	var imports []mux.Input
+	if !o.noMux && !o.subExternal {
+		imports = importedSubs(o.subImport, j.warn)
+	}
 	if streamable {
 		var plan []mux.Input
 		for _, r := range results {
 			plan = append(plan, mux.Input{Path: r.path, Type: r.st.Type, Language: r.st.Language,
 				Name: r.st.Name, Default: r.st.Default, Codecs: r.st.Codecs})
 		}
-		if s, err := mux.StartStream(ffmpeg, plan, outPath); err != nil {
+		if s, err := mux.StartStream(ffmpeg, plan, outPath, imports...); err != nil {
 			logv("mux: not streaming (%v); muxing after the download", err)
 		} else {
 			streamer = s
@@ -860,7 +868,22 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 				muxInputs[i].Path = clean
 			}
 		}
-		muxWarning, err := mux.Mux(ffmpeg, muxInputs, outPath)
+		// Imported subtitles sit after the video and audio and ahead of the
+		// manifest's own subtitles, which makes the first of them the default.
+		at := len(muxInputs)
+		for i, in := range muxInputs {
+			if in.Type == manifest.Subtitles {
+				at = i
+				break
+			}
+		}
+		withSubs := append(append(append([]mux.Input(nil), muxInputs[:at]...), imports...), muxInputs[at:]...)
+		muxWarning, err := mux.Mux(ffmpeg, withSubs, outPath)
+		if err != nil && len(imports) > 0 {
+			// A subtitle file ffmpeg cannot read must not cost the download.
+			j.warn("mux failed with the imported subtitles (%v); muxing without them", err)
+			muxWarning, err = mux.Mux(ffmpeg, muxInputs, outPath)
+		}
 		if err != nil {
 			j.warn("mux failed; raw stream files kept in %s", tempDir)
 			return err
@@ -1263,3 +1286,34 @@ func writeSubtitle(outPath, format string, cues []subs.Cue) (string, error) {
 // strictGap is the longest forward step in the video's timestamps that
 // -strict-duration lets pass.
 const strictGap = 3 * time.Second
+
+// importedSubs turns the -sub-import values into mux inputs. A file that is
+// missing, empty or unreadable is skipped with a warning: a subtitle fetch
+// that came back with nothing must not fail the download.
+func importedSubs(vals []string, warn func(string, ...any)) []mux.Input {
+	var ins []mux.Input
+	for _, v := range vals {
+		path, lang := v, ""
+		// The last ":lang=", so a Windows drive letter stays in the path.
+		if i := strings.LastIndex(v, ":lang="); i >= 0 {
+			path, lang = v[:i], v[i+len(":lang="):]
+		}
+		fi, err := os.Stat(path)
+		switch {
+		case err != nil:
+			warn("-sub-import %s: %v; skipping it", path, err)
+			continue
+		case fi.IsDir() || fi.Size() == 0:
+			warn("-sub-import %s: not a file with content; skipping it", path)
+			continue
+		}
+		if f, err := os.Open(path); err != nil {
+			warn("-sub-import %s: %v; skipping it", path, err)
+			continue
+		} else {
+			f.Close()
+		}
+		ins = append(ins, mux.Input{Path: path, Type: manifest.Subtitles, Language: lang})
+	}
+	return ins
+}
