@@ -183,7 +183,7 @@ func parseManifest(body []byte, baseURL string) (m *manifest.Master, kind string
 // the engine sees new segments.
 func RefreshFunc(client *httpx.Client, kind string, st *manifest.Stream, logv func(string, ...any)) engine.RefreshFunc {
 	return func(ctx context.Context) (*manifest.Stream, error) {
-		body, finalURL, err := client.FetchBytes(ctx, st.PlaylistURL, "")
+		body, finalURL, err := client.FetchLive(ctx, st.PlaylistURL)
 		if err != nil {
 			return nil, err
 		}

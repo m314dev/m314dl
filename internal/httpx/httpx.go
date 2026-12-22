@@ -50,15 +50,69 @@ type clientState struct {
 	hc      *http.Client
 	headers map[string]string
 	retries int
+	limits  idleLimits
+	retired atomic.Bool // Replace has put another set in its place
+}
+
+// idleLimits is how long a request may wait for its next byte before it is
+// given up. A connection can go silent without ever failing: a proxy that died
+// keeps it open, and nothing in net/http ends it.
+type idleLimits struct {
+	// fetch is for a document read whole: a manifest, a key, an init.
+	fetch time.Duration
+	// live is for a live playlist. The feeder waits for it, and past a few
+	// segments of waiting the channel has nothing left to play.
+	live time.Duration
+	// retired is for any request still on a transport Replace has retired: a
+	// silent one is most likely why it was replaced.
+	retired time.Duration
+	// check is how often a request in flight is looked at.
+	check time.Duration
+}
+
+var defaultLimits = idleLimits{fetch: 30 * time.Second, live: 10 * time.Second, retired: 5 * time.Second, check: time.Second}
+
+// flight is one request, and since when its caller has been waiting for bytes
+// (Unix nanoseconds, 0 while it is not). Waiting is what counts, not silence:
+// a caller that pauses between reads has not lost its connection.
+type flight struct {
+	waiting atomic.Int64
+	cancel  context.CancelFunc
+}
+
+// watch gives the request up once it has waited longer than idle (0 = no
+// limit), or than the retired limit on a retired transport. It ends with ctx, which
+// closing the body cancels.
+func (f *flight) watch(ctx context.Context, s *clientState, idle time.Duration) {
+	t := time.NewTicker(s.limits.check)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		since := f.waiting.Load()
+		if since == 0 {
+			continue
+		}
+		waited := time.Since(time.Unix(0, since))
+		if idle > 0 && waited > idle || waited > s.limits.retired && s.retired.Load() {
+			f.cancel()
+			return
+		}
+	}
 }
 
 // Replace makes c behave like n from now on: n's transport, headers, proxy,
 // cookies and retry count. Requests already running finish on the old
-// transport, whose idle connections are then closed. n itself is left as it
-// was, so the caller may drop it.
+// transport, whose idle connections are then closed; one that is getting no
+// bytes there is given up after a few seconds, for its caller to retry on the
+// new one. n itself is left as it was, so the caller may drop it.
 func (c *Client) Replace(n *Client) {
 	old := c.s.Swap(n.s.Load())
 	if old != nil && old.hc != nil {
+		old.retired.Store(true)
 		old.hc.CloseIdleConnections()
 	}
 }
@@ -72,16 +126,26 @@ func (c *Client) Traffic() (bytes, requests, errors int64) {
 
 // countingBody adds every byte a caller reads from a response body to the
 // client's byte counter. Counting at the read, not from Content-Length, is
-// what makes a chunked live body count as well as a sized segment.
+// what makes a chunked live body count as well as a sized segment. It also
+// tells the request's watch when the caller is waiting.
 type countingBody struct {
 	io.ReadCloser
 	n *atomic.Int64
+	f *flight
 }
 
 func (b countingBody) Read(p []byte) (int, error) {
+	b.f.waiting.Store(time.Now().UnixNano())
 	n, err := b.ReadCloser.Read(p)
+	b.f.waiting.Store(0)
 	b.n.Add(int64(n))
 	return n, err
+}
+
+func (b countingBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.f.cancel()
+	return err
 }
 
 func New(o Options) (*Client, error) {
@@ -150,7 +214,7 @@ func New(o Options) (*Client, error) {
 		r = 5
 	}
 	c := &Client{}
-	c.s.Store(&clientState{hc: hc, headers: headers, retries: r})
+	c.s.Store(&clientState{hc: hc, headers: headers, retries: r, limits: defaultLimits})
 	return c, nil
 }
 
@@ -222,8 +286,12 @@ func noReferer(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// Do sends a request after filling in the default headers.
-func (c *Client) Do(req *http.Request) (*http.Response, error) {
+// Do sends a request after filling in the default headers. The caller must
+// close the response's body.
+func (c *Client) Do(req *http.Request) (*http.Response, error) { return c.do(req, 0) }
+
+// do is Do, giving the request up when it waits longer than idle for a byte.
+func (c *Client) do(req *http.Request, idle time.Duration) (*http.Response, error) {
 	s := c.s.Load()
 	for k, v := range s.headers {
 		if req.Header.Get(k) == "" {
@@ -231,15 +299,21 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		}
 	}
 	c.requests.Add(1)
-	resp, err := s.hc.Do(req)
+	ctx, cancel := context.WithCancel(req.Context())
+	f := &flight{cancel: cancel}
+	f.waiting.Store(time.Now().UnixNano())
+	go f.watch(ctx, s, idle)
+	resp, err := s.hc.Do(req.WithContext(ctx))
+	f.waiting.Store(0)
 	if err != nil {
+		cancel()
 		c.errors.Add(1)
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
 		c.errors.Add(1)
 	}
-	resp.Body = countingBody{resp.Body, &c.bytes}
+	resp.Body = countingBody{resp.Body, &c.bytes, f}
 	return resp, nil
 }
 
@@ -294,6 +368,25 @@ func (c *Client) FetchBytes(ctx context.Context, rawURL, rangeHdr string) ([]byt
 	return body, finalURL, err
 }
 
+// FetchLive is FetchBytes for the playlist or manifest of a live stream. It
+// stops retrying once Replace is called: the source has most likely changed
+// with the transport, and the caller has to read its new link.
+func (c *Client) FetchLive(ctx context.Context, rawURL string) (body []byte, finalURL string, err error) {
+	finalURL = rawURL
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	s := c.s.Load()
+	_, err = c.retry(ctx, func() error {
+		var err error
+		body, finalURL, err = c.fetchOnce(ctx, rawURL, "", s.limits.live)
+		if err != nil && s.retired.Load() {
+			stop()
+		}
+		return err
+	})
+	return body, finalURL, err
+}
+
 // FetchBytesEx is FetchBytes plus a pressure count: how many times the server
 // pushed back with a retriable status (429, 503, and so on). The concurrency
 // controller uses it to slow down before those retries turn into failures.
@@ -304,7 +397,7 @@ func (c *Client) FetchBytesEx(ctx context.Context, rawURL, rangeHdr string) (bod
 	finalURL = rawURL
 	pressure, err = c.retry(ctx, func() error {
 		var err error
-		body, finalURL, err = c.fetchOnce(ctx, rawURL, rangeHdr)
+		body, finalURL, err = c.fetchOnce(ctx, rawURL, rangeHdr, c.s.Load().limits.fetch)
 		return err
 	})
 	if err != nil {
@@ -322,7 +415,7 @@ func (c *Client) Open(ctx context.Context, rawURL, rangeHdr string) (*http.Respo
 	var resp *http.Response
 	_, err := c.retry(ctx, func() error {
 		var err error
-		resp, err = c.openOnce(ctx, rawURL, rangeHdr)
+		resp, err = c.openOnce(ctx, rawURL, rangeHdr, 0)
 		return err
 	})
 	return resp, err
@@ -368,7 +461,7 @@ func (c *Client) retry(ctx context.Context, op func() error) (pressure int, err 
 
 // openOnce sends one GET. A 4xx or 5xx status becomes a StatusError, with the
 // body drained and closed.
-func (c *Client) openOnce(ctx context.Context, rawURL, rangeHdr string) (*http.Response, error) {
+func (c *Client) openOnce(ctx context.Context, rawURL, rangeHdr string, idle time.Duration) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
@@ -376,7 +469,7 @@ func (c *Client) openOnce(ctx context.Context, rawURL, rangeHdr string) (*http.R
 	if rangeHdr != "" {
 		req.Header.Set("Range", rangeHdr)
 	}
-	resp, err := c.Do(req)
+	resp, err := c.do(req, idle)
 	if err != nil {
 		return nil, err
 	}
@@ -396,8 +489,8 @@ func FinalURL(resp *http.Response, fallback string) string {
 	return fallback
 }
 
-func (c *Client) fetchOnce(ctx context.Context, rawURL, rangeHdr string) ([]byte, string, error) {
-	resp, err := c.openOnce(ctx, rawURL, rangeHdr)
+func (c *Client) fetchOnce(ctx context.Context, rawURL, rangeHdr string, idle time.Duration) ([]byte, string, error) {
+	resp, err := c.openOnce(ctx, rawURL, rangeHdr, idle)
 	if err != nil {
 		return nil, rawURL, err
 	}

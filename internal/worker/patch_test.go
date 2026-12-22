@@ -34,6 +34,7 @@ type signedOrigin struct {
 	mu      sync.Mutex
 	seq     int64           // media sequence of the first segment in the window
 	revoked map[string]bool // tokens no longer accepted
+	silent  map[string]bool // tokens answered with an open connection and nothing on it
 	byToken map[string]int  // requests served per token
 }
 
@@ -53,7 +54,12 @@ func (o *signedOrigin) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	o.byToken[tok]++
 	first := o.seq
+	silent := o.silent[tok]
 	o.mu.Unlock()
+	if silent {
+		<-r.Context().Done()
+		return
+	}
 
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/live.m3u8"):
@@ -285,5 +291,58 @@ func TestHealth(t *testing.T) {
 		if got := health(c.state, kind, c.uptime, c.tracks, c.errs); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
+	}
+}
+
+// A source that goes silent leaves requests hanging on its connections, and
+// the hand-over to a new one must not wait for them: nothing would ever end
+// that wait, and the channel would stay dark until it was started again.
+func TestPatchLeavesASilentSource(t *testing.T) {
+	dir := "../../bench/fixtures/hls-fmp4"
+	if _, err := os.Stat(filepath.Join(dir, "media.m3u8")); err != nil {
+		t.Skip("fixtures not present")
+	}
+	t.Parallel()
+	origin := &signedOrigin{dir: dir, revoked: map[string]bool{}, silent: map[string]bool{}, byToken: map[string]int{}}
+	src := httptest.NewServer(origin)
+	defer src.Close()
+	defer src.CloseClientConnections()
+	ctx := t.Context()
+	go func() {
+		for tick := time.Tick(time.Duration(originSegDur * float64(time.Second))); ctx.Err() == nil; <-tick {
+			origin.advance()
+		}
+	}()
+	w := newWorkerServer("", 32, "", "test", 0, nil)
+	if rec := workerReq(t, w, "POST", "/api/channels", `{"id":"q","url":"`+src.URL+`/live.m3u8?tok=one"}`, ""); rec.Code != 200 {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	defer workerReq(t, w, "DELETE", "/api/channels/q", "", "")
+	published := func(more int64, within time.Duration) int64 {
+		t.Helper()
+		var v channelView
+		for deadline := time.Now().Add(within); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if v = getView(t, w, "q"); len(v.Tracks) > 0 && v.Tracks[0].Published >= more {
+				return v.Tracks[0].Published
+			}
+		}
+		t.Fatalf("no segment %d within %s: %+v", more, within, v)
+		return 0
+	}
+	published(4, 10*time.Second)
+	origin.mu.Lock()
+	origin.silent["one"] = true
+	origin.mu.Unlock()
+	time.Sleep(time.Second) // long enough for the feeder to be waiting on it
+	at := getView(t, w, "q").Tracks[0].Published
+	// The panel always sends the transport settings with a new source.
+	if rec := workerReq(t, w, "PATCH", "/api/channels/q", `{"url":"`+src.URL+`/live.m3u8?tok=two","headers":{"X-Try":"2"}}`, ""); rec.Code != 200 {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	started := time.Now()
+	published(at+3, 15*time.Second)
+	t.Logf("playing again %s after the hand-over", time.Since(started).Round(100*time.Millisecond))
+	if v := getView(t, w, "q"); v.Source.Restarts != 0 {
+		t.Fatalf("it took a restart: %+v", v.Source)
 	}
 }
