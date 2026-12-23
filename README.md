@@ -84,6 +84,9 @@ m314dl -o out.mp4 https://example.com/master.m3u8
 # decrypt a CENC / cbcs DASH stream with a key you have (no mp4decrypt)
 m314dl -key KID:KEY -o out.mp4 https://example.com/manifest.mpd
 
+# save an encrypted stream as it is, no key needed, to decrypt later elsewhere
+m314dl -no-decrypt -o out.mp4 https://example.com/manifest.mpd
+
 # list streams
 m314dl -list https://example.com/manifest.mpd
 
@@ -116,7 +119,7 @@ Run `m314dl -h` for all flags.
 | | |
 | --- | --- |
 | Inputs | HLS (`.m3u8`, TS and fMP4), DASH (`.mpd`), Smooth Streaming (`.ism/Manifest`), plain files, IPTV M3U lists, web pages with a stream URL in them, copy-as-curl commands |
-| Decryption | CENC, cbcs, cens and cbc1 (ISO/IEC 23001-7), HLS AES-128 and SAMPLE-AES, BBTS; all in process, per segment, while downloading |
+| Decryption | CENC, cbcs, cens and cbc1 (ISO/IEC 23001-7), HLS AES-128 and SAMPLE-AES, BBTS; all in process, per segment, while downloading. `-no-decrypt` saves the stream encrypted as received, no key needed |
 | Live | records from the live edge or the whole DVR window, with a time limit, deduped across refreshes, and a clean stop on Ctrl-C |
 | Output | MP4, MKV or any ffmpeg container; Dolby Vision kept (`dvh1` entry and `dvcC` box); subtitles muxed in or written as SRT/VTT sidecars |
 | Resume | byte-exact resume after a clean exit or a hard kill; one temp folder per download |
@@ -229,6 +232,14 @@ Decryption (`cenc` AES-CTR and the `cbcs` AES-CBC pattern) runs in process, per
 fragment, while the stream downloads. There's no `mp4decrypt` or
 `shaka-packager` step. m314dl doesn't do the license or CDM handshake, so the key
 has to come from you.
+
+### How do I download an encrypted stream without decrypting it?
+
+Add `-no-decrypt`: `m314dl -no-decrypt -o out.mp4 https://host/manifest.mpd`.
+No key is needed. The segments and the init are saved exactly as the source
+serves them, protection boxes (`pssh`, `tenc`, `senc`) included, so the output
+keeps the original encryption and can be decrypted later with any tool you
+like. `-no-mux` keeps the raw stream files instead of running ffmpeg over them.
 
 ### How do I record a live stream?
 
