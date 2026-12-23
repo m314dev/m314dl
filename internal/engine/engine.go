@@ -39,6 +39,7 @@ type Config struct {
 	Threads   int      // concurrency ceiling; 0 = auto (up to adaptiveMax)
 	Keys      *Keyring // CENC content keys by KID (zero KID = bare key); nil = none
 	BBTSKey   []byte   // 16-byte AES key; when set, every .ts segment is BBTS-decrypted
+	NoDecrypt bool     // -no-decrypt: write segments and init as received, encryption and all; no key is demanded
 	AdFilters []*regexp.Regexp
 	LiveLimit time.Duration   // stop live recording after this long (0 = until end)
 	Stop      <-chan struct{} // graceful live stop: feeder exits, pipeline drains, mux proceeds
@@ -146,14 +147,18 @@ func DownloadStream(ctx context.Context, cfg Config, st *manifest.Stream, outPat
 	init := &initInfo{done: make(chan struct{})}
 	needInit := st.Init != nil && st.Init.URL != ""
 	if !needInit {
-		if streamIsCENC(st) {
+		// -no-decrypt lifts both refusals: nothing is decrypted, so no key is
+		// needed and there is nothing to check.
+		if streamIsCENC(st) && !cfg.NoDecrypt {
 			return fmt.Errorf("stream %s is CENC/DRM-protected; supply the content key with -key KID:KEY", st.ID)
 		}
 		// Transport-stream SAMPLE-AES (no init) needs a content key up front,
 		// like CENC. Fail fast with a clear message instead of downloading
 		// every segment and only then failing to decrypt.
-		if err := sampleAESKeyKnown(cfg, st); err != nil {
-			return err
+		if !cfg.NoDecrypt {
+			if err := sampleAESKeyKnown(cfg, st); err != nil {
+				return err
+			}
 		}
 		close(init.done)
 	}
@@ -300,10 +305,14 @@ func (in *initInfo) wait() (*cencDecryptor, uint32, error) {
 func (in *initInfo) load(ctx context.Context, cfg Config, st *manifest.Stream) (*cencDecryptor, uint32, error) {
 	defer close(in.done)
 	initSeg, err := fetchInit(ctx, cfg, st)
-	if err == nil {
+	// -no-decrypt builds no decryptor and demands no key. The init is still
+	// fetched — the writer emits it, and its track id aligns the fragments —
+	// and it is committed as received, protection boxes and all, so the output
+	// stays a decryptable encrypted stream.
+	if err == nil && !cfg.NoDecrypt {
 		in.dec, err = newCencDecryptor(ctx, cfg, st, initSeg)
 	}
-	if err == nil && in.dec == nil {
+	if err == nil && in.dec == nil && !cfg.NoDecrypt {
 		err = sampleAESKeyKnown(cfg, st)
 	}
 	if err != nil {
@@ -646,7 +655,15 @@ func worker(ctx context.Context, cfg Config, ctl *controller, outPath string, it
 // did, in the same order: strip the fake image header, then CENC, then
 // AES-128, then BBTS. trackID is the fMP4 init's only track (0 for TS, or for
 // an init with several tracks).
-func decryptSegment(ctx context.Context, kc *keyCache, dec *cencDecryptor, trackID uint32, bbtsKey []byte, keys map[[16]byte][]byte, it item, data []byte) ([]byte, error) {
+//
+// cfg.NoDecrypt skips every decrypt and the cleanups that strip protection
+// metadata: no key is fetched, senc, saiz and saio stay in the fragments, and
+// the init keeps its tenc, sinf and pssh, so what is committed is the source's
+// own encrypted stream, ready to be decrypted later with any tool given the
+// key. The two fixups that are not decryption still run: the fake image header
+// some CDNs prepend is stripped (an AES-128 segment is exempt as before — its
+// bytes are ciphertext), and fragments are aligned with their init.
+func decryptSegment(ctx context.Context, cfg Config, kc *keyCache, dec *cencDecryptor, trackID uint32, it item, data []byte) ([]byte, error) {
 	// AES-128 encrypts the whole segment, so before decrypting there is no TS
 	// sync byte or MP4 box to find, only random-looking bytes. Ciphertext that
 	// happened to start with FF D8 (JPEG) and to hold three 0x47 bytes 188
@@ -656,67 +673,69 @@ func decryptSegment(ctx context.Context, kc *keyCache, dec *cencDecryptor, track
 	if !aes128 {
 		data = stripFakeImageHeader(data)
 	}
-	// fMP4 CENC and fMP4 SAMPLE-AES (which is cbcs) both decrypt through the
-	// CENC path. The init's tenc and schm boxes already chose the scheme when
-	// dec was built.
-	if !it.isInit && dec != nil && it.key != nil &&
-		(it.key.Method == manifest.EncCENC || it.key.Method == manifest.EncSampleAES) {
-		if err := dec.decrypt(data); err != nil {
-			return nil, fmt.Errorf("CENC decrypt: %w", err)
+	if !cfg.NoDecrypt {
+		// fMP4 CENC and fMP4 SAMPLE-AES (which is cbcs) both decrypt through the
+		// CENC path. The init's tenc and schm boxes already chose the scheme when
+		// dec was built.
+		if !it.isInit && dec != nil && it.key != nil &&
+			(it.key.Method == manifest.EncCENC || it.key.Method == manifest.EncSampleAES) {
+			if err := dec.decrypt(data); err != nil {
+				return nil, fmt.Errorf("CENC decrypt: %w", err)
+			}
+			// The samples are now plaintext. Drop the senc, saiz and saio boxes so
+			// nothing downstream treats the fragment as still encrypted.
+			data = mp4.StripFragmentProtection(data)
 		}
-		// The samples are now plaintext. Drop the senc, saiz and saio boxes so
-		// nothing downstream treats the fragment as still encrypted.
-		data = mp4.StripFragmentProtection(data)
-	}
-	// Transport-stream SAMPLE-AES (no fMP4 init): decrypt the elementary
-	// streams the way Apple's spec describes and write out a clean TS.
-	if !it.isInit && dec == nil && it.key != nil && it.key.Method == manifest.EncSampleAES {
-		key, err := sampleAESKey(ctx, kc, keys, it.key)
-		if err != nil {
-			return nil, err
+		// Transport-stream SAMPLE-AES (no fMP4 init): decrypt the elementary
+		// streams the way Apple's spec describes and write out a clean TS.
+		if !it.isInit && dec == nil && it.key != nil && it.key.Method == manifest.EncSampleAES {
+			key, err := sampleAESKey(ctx, kc, cfg.Keys.Map(), it.key)
+			if err != nil {
+				return nil, err
+			}
+			iv := it.key.IV
+			if iv == nil {
+				iv = make([]byte, 16)
+				binary.BigEndian.PutUint64(iv[8:], uint64(it.seq))
+			}
+			out, err := sampleaes.Decrypt(data, key, iv)
+			if err != nil {
+				return nil, fmt.Errorf("SAMPLE-AES decrypt: %w", err)
+			}
+			data = out
 		}
-		iv := it.key.IV
-		if iv == nil {
-			iv = make([]byte, 16)
-			binary.BigEndian.PutUint64(iv[8:], uint64(it.seq))
+		if aes128 {
+			key, err := kc.get(ctx, it.key.URI)
+			if err != nil {
+				return nil, fmt.Errorf("fetch AES key: %w", err)
+			}
+			iv := it.key.IV
+			if iv == nil {
+				iv = make([]byte, 16)
+				binary.BigEndian.PutUint64(iv[8:], uint64(it.seq))
+			}
+			data, err = decryptAES128CBC(data, key, iv)
+			if err != nil {
+				return nil, err
+			}
+			data = stripFakeImageHeader(data)
 		}
-		out, err := sampleaes.Decrypt(data, key, iv)
-		if err != nil {
-			return nil, fmt.Errorf("SAMPLE-AES decrypt: %w", err)
+		// BBTS: an iQiyi-style cipher over the whole TS segment. The key is supplied
+		// separately; the IV is carried in each segment's own SDT table. Media
+		// segments only, never the init.
+		if len(cfg.BBTSKey) > 0 && !it.isInit {
+			out, err := bbts.Decrypt(data, cfg.BBTSKey)
+			if err != nil {
+				return nil, fmt.Errorf("BBTS decrypt: %w", err)
+			}
+			data = out
 		}
-		data = out
-	}
-	if aes128 {
-		key, err := kc.get(ctx, it.key.URI)
-		if err != nil {
-			return nil, fmt.Errorf("fetch AES key: %w", err)
+		// CENC init: remove its protection (rename encv to avc1, drop sinf and
+		// pssh) so the muxed or raw output is not marked encrypted while its
+		// samples are now plaintext.
+		if it.isInit && dec != nil {
+			data = mp4.SanitizeInit(data)
 		}
-		iv := it.key.IV
-		if iv == nil {
-			iv = make([]byte, 16)
-			binary.BigEndian.PutUint64(iv[8:], uint64(it.seq))
-		}
-		data, err = decryptAES128CBC(data, key, iv)
-		if err != nil {
-			return nil, err
-		}
-		data = stripFakeImageHeader(data)
-	}
-	// BBTS: an iQiyi-style cipher over the whole TS segment. The key is supplied
-	// separately; the IV is carried in each segment's own SDT table. Media
-	// segments only, never the init.
-	if len(bbtsKey) > 0 && !it.isInit {
-		out, err := bbts.Decrypt(data, bbtsKey)
-		if err != nil {
-			return nil, fmt.Errorf("BBTS decrypt: %w", err)
-		}
-		data = out
-	}
-	// CENC init: remove its protection (rename encv to avc1, drop sinf and
-	// pssh) so the muxed or raw output is not marked encrypted while its
-	// samples are now plaintext.
-	if it.isInit && dec != nil {
-		data = mp4.SanitizeInit(data)
 	}
 	// fMP4 media: make the fragment agree with its init. A Smooth Streaming
 	// source has a synthesized init, so its PIFF fragments must be re-tagged
@@ -1078,7 +1097,7 @@ func readDecrypt(ctx context.Context, cfg Config, kc *keyCache, dec *cencDecrypt
 	if cfg.Verbatim {
 		return data, nil
 	}
-	return decryptSegment(ctx, kc, dec, trackID, cfg.BBTSKey, cfg.Keys.Map(), it, data)
+	return decryptSegment(ctx, cfg, kc, dec, trackID, it, data)
 }
 
 // ---- plain file ----

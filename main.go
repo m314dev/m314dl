@@ -91,6 +91,7 @@ type options struct {
 	timeout          time.Duration
 	progressInterval time.Duration
 	keys             multiFlag
+	noDecrypt        bool
 	bbtsKey          string
 	rpc              string
 	rpcSecret        string
@@ -165,7 +166,7 @@ func printUsage(w io.Writer) {
 		{"insecure", ""}, {"retries", "N"}, {"timeout", "DURATION"}, {"progress-interval", "DURATION"},
 	})
 	printUsageSection(w, "Decryption and subtitles", []helpOption{
-		{"key", "KID:KEY"}, {"bbts-key", "HEX_KEY"}, {"sub-format", "srt|vtt"},
+		{"key", "KID:KEY"}, {"no-decrypt", ""}, {"bbts-key", "HEX_KEY"}, {"sub-format", "srt|vtt"},
 		{"sub-external", ""}, {"ffmpeg", "PATH"},
 	})
 	printUsageSection(w, "Restream a selected presentation", []helpOption{
@@ -237,6 +238,7 @@ func run() error {
 	flag.StringVar(&o.tempDir, "temp-dir", "", "directory for each download's temp folder (segments, part files, resume state); default: beside the output, as <name>.m314dl/")
 	flag.BoolVar(&o.noColor, "no-color", false, "plain output without ANSI colors (also NO_COLOR=1); colors are only used on a terminal anyway")
 	flag.Var(&o.keys, "key", "CENC content key 'KID:KEY' (hex; KID dashes optional) or bare 'KEY' (repeatable). Enables native in-process DRM decryption — no mp4decrypt needed")
+	flag.BoolVar(&o.noDecrypt, "no-decrypt", false, "save the stream without decrypting it: no key is needed and the output keeps the original encryption, to decrypt later with any tool (mp4decrypt and friends)")
 	flag.StringVar(&o.bbtsKey, "bbts-key", "", "16-byte AES key (32 hex) for BBTS-encrypted MPEG-TS segments; the per-segment IV is read from the stream's SDT")
 	flag.StringVar(&o.subFormat, "sub-format", "srt", "subtitle output: srt or vtt")
 	flag.BoolVar(&o.subExternal, "sub-external", false, "write subtitles as sidecar files next to the output instead of muxing them in")
@@ -460,9 +462,10 @@ func (j job) progress(live bool) (prog *engine.Progress, stop func()) {
 
 // expandSelected fills in what the master manifest leaves out for the chosen
 // streams: HLS media playlists are fetched, DASH SegmentBase files are split by
-// their sidx, and a CENC stream without a key is refused up front. It reports
+// their sidx, and a CENC stream without a key is refused up front (unless
+// noDecrypt is set, which skips the decryption and so needs no key). It reports
 // whether any of the streams is live.
-func expandSelected(ctx context.Context, client *httpx.Client, kind string, selected []*manifest.Stream, keys map[[16]byte][]byte, logv func(string, ...any)) (bool, error) {
+func expandSelected(ctx context.Context, client *httpx.Client, kind string, selected []*manifest.Stream, keys map[[16]byte][]byte, noDecrypt bool, logv func(string, ...any)) (bool, error) {
 	live := false
 	for _, st := range selected {
 		if kind == "hls" && !st.SegmentsFull {
@@ -486,7 +489,7 @@ func expandSelected(ctx context.Context, client *httpx.Client, kind string, sele
 		if len(st.Segments) == 0 {
 			return false, fmt.Errorf("stream %s has no segments", st.ID)
 		}
-		if k := st.Segments[0].Key; k != nil && k.Method == manifest.EncCENC && len(keys) == 0 {
+		if k := st.Segments[0].Key; k != nil && k.Method == manifest.EncCENC && len(keys) == 0 && !noDecrypt {
 			return false, fmt.Errorf("stream %s is CENC/DRM-protected; supply the content key with -key KID:KEY", st.ID)
 		}
 	}
@@ -542,7 +545,7 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 		j.say("selected: %-4s %s", st.ID, st)
 	}
 
-	live, err := expandSelected(ctx, client, kind, selected, keys, logv)
+	live, err := expandSelected(ctx, client, kind, selected, keys, o.noDecrypt, logv)
 	if err != nil {
 		return err
 	}
@@ -576,7 +579,7 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 				return nil, fmt.Errorf("stream %s is no longer in the manifest", id)
 			}
 		}
-		if _, err := expandSelected(ctx, client, k, sel, keys, logv); err != nil {
+		if _, err := expandSelected(ctx, client, k, sel, keys, o.noDecrypt, logv); err != nil {
 			return nil, err
 		}
 		return sel, nil
@@ -616,7 +619,7 @@ func (j job) download(ctx context.Context, cancel context.CancelFunc, inputURL s
 	}
 
 	cfg := engine.Config{
-		Client: client, Threads: threadCeiling, Keys: engine.NewKeyring(keys), BBTSKey: bbtsKey, AdFilters: adFilters,
+		Client: client, Threads: threadCeiling, Keys: engine.NewKeyring(keys), BBTSKey: bbtsKey, NoDecrypt: o.noDecrypt, AdFilters: adFilters,
 		LiveLimit: o.liveLimit, Progress: prog, Verbose: logv, Stop: stopLive,
 		Warn:      func(format string, args ...any) { prog.Log(fmt.Sprintf(format, args...)) },
 		FromStart: o.liveFromStart,

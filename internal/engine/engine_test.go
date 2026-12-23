@@ -483,7 +483,7 @@ func TestDecryptSegmentSampleAESTS(t *testing.T) {
 	keys := map[[16]byte][]byte{zero: key}
 	it := item{seq: 0, key: &manifest.Key{Method: manifest.EncSampleAES, IV: iv}}
 
-	out, err := decryptSegment(context.Background(), &keyCache{}, nil, 0, nil, keys, it, append([]byte(nil), encTS...))
+	out, err := decryptSegment(context.Background(), Config{Keys: NewKeyring(keys)}, &keyCache{}, nil, 0, it, append([]byte(nil), encTS...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +699,7 @@ func TestAES128CiphertextNotTakenForFakeImage(t *testing.T) {
 		URI:    "data:text/plain," + string(key),
 		IV:     make([]byte, 16),
 	}}
-	got, err := decryptSegment(context.Background(), &keyCache{}, nil, 0, nil, nil, it, ct)
+	got, err := decryptSegment(context.Background(), Config{}, &keyCache{}, nil, 0, it, ct)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,6 +121,107 @@ func TestKnownKeyDecryptsAnInitDetectedStream(t *testing.T) {
 		st, filepath.Join(t.TempDir(), "out.mp4"), nil)
 	if err != nil && strings.Contains(err.Error(), "no key for stream") {
 		t.Fatalf("the supplied key was not used: %v", err)
+	}
+}
+
+// -no-decrypt downloads a CENC stream with no key at all: the refusals are
+// lifted, and what lands in the output is the source's own encrypted stream,
+// byte for byte as served, protection boxes included, ready to be decrypted
+// later with any tool.
+func TestNoDecryptKeepsTheStreamEncrypted(t *testing.T) {
+	kid := [16]byte{0xab, 0xcd, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+	initSeg := encryptedInit(kid)
+	seg0 := box("moof", box("mfhd", []byte{0, 0, 0, 0, 0, 0, 0, 1}))
+	seg1 := box("moof", box("mfhd", []byte{0, 0, 0, 0, 0, 0, 0, 2}))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/init.mp4":
+			w.Write(initSeg)
+		case "/seg0":
+			w.Write(seg0)
+		case "/seg1":
+			w.Write(seg1)
+		}
+	}))
+	defer srv.Close()
+
+	stream := func() *manifest.Stream {
+		return &manifest.Stream{
+			ID:   "video",
+			Init: &manifest.InitMap{URL: srv.URL + "/init.mp4"},
+			Segments: []manifest.Segment{
+				{URL: srv.URL + "/seg0", Seq: 0, Duration: 1, Key: &manifest.Key{Method: manifest.EncCENC, KID: kid}},
+				{URL: srv.URL + "/seg1", Seq: 1, Duration: 1, Key: &manifest.Key{Method: manifest.EncCENC, KID: kid}},
+			},
+		}
+	}
+	client, _ := httpx.New(httpx.Options{Retries: 1})
+
+	// Without the flag the download is still refused: no key was supplied.
+	err := DownloadStream(context.Background(), Config{Client: client},
+		stream(), filepath.Join(t.TempDir(), "refused.mp4"), nil)
+	if err == nil || !strings.Contains(err.Error(), "no key for stream") {
+		t.Fatalf("error = %v, want the missing-key refusal", err)
+	}
+
+	// With it, the stream downloads and the bytes land exactly as served.
+	out := filepath.Join(t.TempDir(), "out.mp4")
+	if err := DownloadStream(context.Background(), Config{Client: client, NoDecrypt: true},
+		stream(), out, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(append(append([]byte(nil), initSeg...), seg0...), seg1...)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("output is not the source's own bytes: got %d bytes, want %d", len(got), len(want))
+	}
+	// The init's protection must survive, or the file could not be decrypted later.
+	if !bytes.Contains(got, []byte("tenc")) {
+		t.Fatal("the init lost its tenc box")
+	}
+}
+
+// The same flag lifts the up-front refusal for a CENC stream that carries no
+// init segment (a transport stream marked CENC in the manifest).
+func TestNoDecryptAcceptsCENCMarkedTSStream(t *testing.T) {
+	kid := [16]byte{0xab, 0xcd, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "segment")
+	}))
+	defer srv.Close()
+
+	stream := func() *manifest.Stream {
+		return &manifest.Stream{
+			ID: "video",
+			Segments: []manifest.Segment{
+				{URL: srv.URL + "/seg0", Seq: 0, Duration: 1, Key: &manifest.Key{Method: manifest.EncCENC, KID: kid}},
+				{URL: srv.URL + "/seg1", Seq: 1, Duration: 1, Key: &manifest.Key{Method: manifest.EncCENC, KID: kid}},
+			},
+		}
+	}
+	client, _ := httpx.New(httpx.Options{Retries: 1})
+
+	// Without the flag: refused before anything is downloaded.
+	err := DownloadStream(context.Background(), Config{Client: client},
+		stream(), filepath.Join(t.TempDir(), "refused.ts"), nil)
+	if err == nil || !strings.Contains(err.Error(), "CENC/DRM-protected") {
+		t.Fatalf("error = %v, want the CENC refusal", err)
+	}
+	// With it: the segments are written as received.
+	out := filepath.Join(t.TempDir(), "out.ts")
+	if err := DownloadStream(context.Background(), Config{Client: client, NoDecrypt: true},
+		stream(), out, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "segmentsegment"; string(got) != want {
+		t.Fatalf("got %q, want the segments as received", got)
 	}
 }
 

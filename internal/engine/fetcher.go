@@ -9,9 +9,10 @@ import (
 
 // A Fetcher brings one segment at a time, outside the ordered pipeline, for
 // a viewer who seeks back into a live source's DVR window. It decrypts the
-// way the pipeline does for a TS segment: AES-128, SAMPLE-AES, BBTS. An fMP4
-// segment needs the decryptor built from its init, which lives with the
-// stream's pipeline, so a Fetcher is for TS tracks.
+// way the pipeline does for a TS segment: AES-128, SAMPLE-AES, BBTS — or,
+// with NoDecrypt set in cfg, returns the bytes as received, like the pipeline
+// does. An fMP4 segment needs the decryptor built from its init, which lives
+// with the stream's pipeline, so a Fetcher is for TS tracks.
 type Fetcher struct {
 	cfg Config
 	kc  *keyCache
@@ -35,10 +36,6 @@ func (f *Fetcher) Fetch(ctx context.Context, seg *manifest.Segment) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	var keys map[[16]byte][]byte
-	if f.cfg.Keys != nil {
-		keys = f.cfg.Keys.Map()
-	}
 	it := item{seg: seg, url: seg.URL, rng: seg.Range, key: seg.Key, seq: seg.Seq}
-	return decryptSegment(ctx, f.kc, nil, 0, f.cfg.BBTSKey, keys, it, data)
+	return decryptSegment(ctx, f.cfg, f.kc, nil, 0, it, data)
 }

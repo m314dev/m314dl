@@ -56,6 +56,17 @@ m314dl -key 00112233445566778899aabbccddeeff:0123456789abcdef0123456789abcdef \
        -o out.mp4 https://example.com/manifest.mpd
 ```
 
+`-no-decrypt` turns all of that off for one download: no key is demanded, no
+decrypt runs, and the output is the source's own encrypted stream, protection
+boxes (`pssh`, `tenc`, `senc`) included, which any external decrypter
+(`mp4decrypt`, shaka-packager) can take from there. The two fixups that are not
+decryption still run: the fake image header some CDNs prepend to TS segments is
+stripped, and fragments are aligned with their init.
+
+```sh
+m314dl -no-decrypt -o encrypted.mp4 https://example.com/manifest.mpd
+```
+
 TLS verification is on by default. Only an explicit `-insecure` turns it off.
 
 ## Features in detail
