@@ -224,3 +224,55 @@ func TestTSSegmenterFindsKeyframeWithoutFlag(t *testing.T) {
 		}
 	}
 }
+
+// What waits for a verdict on a video frame is bounded. A frame that ends
+// with no verdict is settled where the next one starts, and when the video
+// stops in the middle of one, the audio that goes on does not pile up behind
+// it.
+func TestTSSegmenterBoundsUnsettledFrames(t *testing.T) {
+	// Every frame opens with SEI, so its first packet alone settles nothing.
+	g := tstest.Gen{SEI: 400, NoRAI: true}
+	s := NewTSSegmenter(&recSink{}, 0, nil)
+	feed := func(b []byte) {
+		t.Helper()
+		if err := s.Segment(engine.SegmentInfo{}, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// cut returns a frame's packets with the video cut off after n packets.
+	cut := func(frame []byte, n int) []byte {
+		var out []byte
+		for off := 0; off+188 <= len(frame); off += 188 {
+			p := frame[off : off+188]
+			if pid := uint16(p[1]&0x1f)<<8 | uint16(p[2]); pid == tstest.VideoPID {
+				if n == 0 {
+					continue
+				}
+				n--
+			}
+			out = append(out, p...)
+		}
+		return out
+	}
+	feed(g.Seconds(2))
+
+	// Frames one packet long: none of them is ever settled by its bytes.
+	feed(cut(g.NextFrame(), 1))
+	if len(s.pending) == 0 {
+		t.Fatal("the first packet settled the frame; this test needs one that does not")
+	}
+	for range 5000 {
+		feed(cut(g.NextFrame(), 1))
+	}
+	if n := len(s.pending) / 188; n > 8 {
+		t.Errorf("%d packets wait behind frames that have ended, want one frame's worth", n)
+	}
+
+	// The video stops; the audio goes on.
+	for range 3 * tsPendingMax / 188 {
+		feed(cut(g.NextFrame(), 0))
+	}
+	if len(s.pending) > tsPendingMax {
+		t.Errorf("%d KiB wait for a video frame that stopped, want at most %d", len(s.pending)>>10, tsPendingMax>>10)
+	}
+}

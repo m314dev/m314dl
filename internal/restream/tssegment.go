@@ -62,6 +62,11 @@ const tsSegmentMaxBytes = 48 << 20
 // hundred bytes; a long SEI in front of them is the one thing this misses.
 const tsJudgePackets = 8
 
+// tsPendingMax is the most that is held while a video PES waits to be judged.
+// The few packets that settle a frame arrive within a few KB of each other,
+// so a megabyte with no verdict means the video has stopped.
+const tsPendingMax = 1 << 20
+
 // tsBackStep is how far the decode time may step back before it counts as a
 // new timeline. Frames of one GOP never go back; a jump past this is a
 // restart of the source's clock.
@@ -114,7 +119,7 @@ func (s *TSSegmenter) Segment(info engine.SegmentInfo, data []byte) error {
 			if !ok {
 				break
 			}
-			if err := s.judge(false); err != nil { // the PES before this one ends here
+			if err := s.judge(true); err != nil { // the PES before this one ends here
 				return err
 			}
 			if s.startPTS >= 0 || len(s.pending) > 0 {
@@ -133,7 +138,12 @@ func (s *TSSegmenter) Segment(info engine.SegmentInfo, data []byte) error {
 			s.pending = append(s.pending, p...)
 			if pid == s.video {
 				s.pendSeen++
-				if err := s.judge(s.pendSeen >= tsJudgePackets); err != nil {
+			}
+			// The other streams' packets wait here too. If the video stops
+			// before its frame is settled they would pile up for as long as
+			// the audio goes on, so the size settles it as well.
+			if pid == s.video || len(s.pending) >= tsPendingMax {
+				if err := s.judge(s.pendSeen >= tsJudgePackets || len(s.pending) >= tsPendingMax); err != nil {
 					return err
 				}
 			}
