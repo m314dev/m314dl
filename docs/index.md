@@ -346,7 +346,8 @@ client.)
   shows a picture.
 - A raw live MPEG-TS URL, one endless body with no playlist, is the only input
   that skips the segment engine. Its packets are piped in as they arrive and
-  the connection is reopened, with backoff, when the source drops it.
+  the connection is reopened, with backoff, when the source drops it. It is
+  told by its bytes, so the `Content-Type` the server gives it does not matter.
   `-serve-format` defaults to `ts` for it: the packets go straight out to the
   viewers. With `hls` the stream is cut into segments at its video keyframes,
   the first one at or past 6 seconds, each starting with a copy of the PAT and
@@ -455,6 +456,12 @@ the machine it runs on, so a fleet manager can see how loaded a node is:
 `disk_total_gb` (the filesystem holding the spool), `net_in_mbps`,
 `net_out_mbps`, `link_speed_mbps` (0 when unknown) and `rss_mb` for the worker
 process itself. MB and GB are binary. Linux only; elsewhere the fields are zero.
+
+A start waits for the source to hand over its manifest and its playlists, so
+that a bad URL shows in the response. That wait ends after a minute, and a
+source that answers with a body that never ends and is not a stream is refused
+once it has sent more than a manifest or a page can be. Either way the `POST`
+answers 400 and no channel is left behind.
 
 `/api/probe` reads the source the way a start would and returns `kind`, `url`,
 `live` and three lists, `video`, `audio` and `subtitles`, best first, each

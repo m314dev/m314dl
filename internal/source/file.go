@@ -32,8 +32,9 @@ const (
 	fileChunk     = 4 << 20
 	fileMaxChunks = 4096
 	// fileMaxSniff is the most text LoadManifest will read while looking for a
-	// manifest or scraping a page. A text body bigger than any playlist or web
-	// page is treated as a file.
+	// manifest or scraping a page. A text body whose length says it is bigger
+	// than any playlist or web page is treated as a file. One with no length
+	// that turns out bigger while it is read is refused.
 	fileMaxSniff = 32 << 20
 	// FileKind is the kind LoadManifest returns for a direct file.
 	FileKind = "file"
@@ -71,6 +72,11 @@ func isDirectFile(resp *http.Response, head []byte) bool {
 	// bytes settle the question, so check them before trusting the header.
 	if hls.IsHLS(head) || dash.IsDASH(head) || mss.IsMSS(head) {
 		return false
+	}
+	// A live transport stream is told by its bytes too. Some sources send it
+	// as text/html, and taken for a page it would be read for ever.
+	if isLiveTS(resp, head) {
+		return true
 	}
 	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Disposition")), "attachment") {
 		return true

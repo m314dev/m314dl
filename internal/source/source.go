@@ -112,7 +112,7 @@ func LoadManifest(ctx context.Context, client *httpx.Client, inputURL string, lo
 	}
 	defer resp.Body.Close()
 	finalURL := httpx.FinalURL(resp, inputURL)
-	head, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+	head, err := io.ReadAll(io.LimitReader(resp.Body, tsProbeBytes))
 	if err == nil && isDirectFile(resp, head) {
 		logv("input is a direct file (%s)", resp.Header.Get("Content-Type"))
 		kind := FileKind
@@ -124,7 +124,13 @@ func LoadManifest(ctx context.Context, client *httpx.Client, inputURL string, lo
 	}
 	var rest []byte
 	if err == nil {
-		rest, err = io.ReadAll(resp.Body)
+		// A text body with no length can be a stream that never ends. Read
+		// whole it would fill the memory, so it stops at the most a playlist
+		// or a page can be.
+		rest, err = io.ReadAll(io.LimitReader(resp.Body, fileMaxSniff))
+		if err == nil && len(rest) >= fileMaxSniff {
+			return nil, "", fmt.Errorf("%s is not a manifest or a web page: its text goes on past %d MiB", inputURL, fileMaxSniff>>20)
+		}
 	}
 	body := append(head, rest...)
 	if err != nil {

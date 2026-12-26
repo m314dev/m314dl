@@ -452,7 +452,7 @@ func (c *Client) retry(ctx context.Context, op func() error) (pressure int, err 
 		if isStatus && retriable(se.Code) {
 			pressure++ // the server pushed back; count it even if we recover
 		}
-		permanent := isStatus && !retriable(se.Code)
+		permanent := isStatus && !retriable(se.Code) || errors.Is(err, ErrTooBig)
 		if permanent || attempt >= c.Retries() || ctx.Err() != nil {
 			return pressure, err
 		}
@@ -504,6 +504,17 @@ func FinalURL(resp *http.Response, fallback string) string {
 	return fallback
 }
 
+// maxBody is the most a body read whole may hold. FetchBytes and FetchLive
+// bring playlists, pages, keys, init segments and single media segments, and
+// none of those comes near it. A body that goes past it is a stream that never
+// ends or a file, and reading on would fill the memory until the process is
+// killed. It is a var so tests can shorten it.
+var maxBody int64 = 64 << 20
+
+// ErrTooBig is the error for a body over the limit. It is not retried: the
+// next answer would be just as long.
+var ErrTooBig = errors.New("the body is too big to be read whole")
+
 func (c *Client) fetchOnce(ctx context.Context, rawURL, rangeHdr string, idle time.Duration) ([]byte, string, error) {
 	resp, err := c.openOnce(ctx, rawURL, rangeHdr, idle)
 	if err != nil {
@@ -511,9 +522,16 @@ func (c *Client) fetchOnce(ctx context.Context, rawURL, rangeHdr string, idle ti
 	}
 	defer resp.Body.Close()
 	final := FinalURL(resp, rawURL)
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, final, fmt.Errorf("read body: %w", err)
+	tooBig := resp.ContentLength > maxBody
+	var b []byte
+	if !tooBig {
+		if b, err = io.ReadAll(io.LimitReader(resp.Body, maxBody+1)); err != nil {
+			return nil, final, fmt.Errorf("read body: %w", err)
+		}
+		tooBig = int64(len(b)) > maxBody
+	}
+	if tooBig {
+		return nil, final, fmt.Errorf("%w (over %d MiB): %s", ErrTooBig, maxBody>>20, rawURL)
 	}
 	return b, final, nil
 }

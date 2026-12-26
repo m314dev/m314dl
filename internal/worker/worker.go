@@ -444,7 +444,11 @@ func (w *workerServer) startChannel(req channelReq) (*channel, error) {
 			return nil, fmt.Errorf("format: want hls, ts or dash")
 		}
 	} else {
-		kind, selected, err = w.resolve(ctx, client, req.URL, keys, ve, ae, se)
+		// The load has its own time limit. It is not tied to the caller: one
+		// that hangs up early still finds its channel when it asks again.
+		lctx, stop := context.WithTimeout(ctx, serve.StartTimeout)
+		kind, selected, err = w.resolve(lctx, client, req.URL, keys, ve, ae, se)
+		stop()
 		if err != nil {
 			cancel()
 			return nil, err

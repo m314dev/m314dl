@@ -13,9 +13,15 @@ import (
 )
 
 // Starter builds one session of a channel: it loads the source again, selects
-// the same streams and builds the output. ctx is cancelled when the session
-// stops.
+// the same streams and builds the output. ctx ends when the Starter returns,
+// or after StartTimeout.
 type Starter func(ctx context.Context) (Presentation, http.Handler, []Job, error)
+
+// StartTimeout is how long a source gets to hand over its manifest and its
+// playlists when a channel starts. A source that answers and then never
+// finishes would otherwise hold the start for ever, with nothing to show for
+// it. It is a var so tests can shorten it.
+var StartTimeout = time.Minute
 
 // OnDemand keeps a live channel's source running only while someone is
 // watching. It is the HTTP handler for the channel. The first request after a
@@ -191,7 +197,9 @@ func (od *OnDemand) session(ctx context.Context) (http.Handler, error) {
 func (od *OnDemand) startSession() error {
 	od.log("on demand: viewer arrived, starting the source")
 	ctx, cancel := context.WithCancel(context.Background())
-	pres, h, jobs, err := od.start(ctx)
+	sctx, stop := context.WithTimeout(ctx, StartTimeout)
+	pres, h, jobs, err := od.start(sctx)
+	stop()
 	od.mu.Lock()
 	defer od.mu.Unlock()
 	if err != nil {

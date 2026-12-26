@@ -37,20 +37,12 @@ const (
 	tsProbeBytes = tsPacket * (tsProbePackets + 1)
 )
 
-// isLiveTS reports whether a direct file is a live MPEG-TS stream: the server
+// isLiveTS reports whether a response is a live MPEG-TS stream: the server
 // gave no length and the body is TS packets. TS with a length stays a file.
 // The Content-Type is not checked, since the same stream can come with any
-// type. It reads a little past head; the caller closes the body right after.
+// type. head is the first tsProbeBytes of the body.
 func isLiveTS(resp *http.Response, head []byte) bool {
-	if resp.StatusCode != http.StatusOK || resp.ContentLength >= 0 {
-		return false
-	}
-	b := head
-	if len(b) < tsProbeBytes {
-		more, _ := io.ReadAll(io.LimitReader(resp.Body, int64(tsProbeBytes-len(b))))
-		b = append(b, more...)
-	}
-	return findSync(b, tsProbePackets) >= 0
+	return resp.StatusCode == http.StatusOK && resp.ContentLength < 0 && findSync(head, tsProbePackets) >= 0
 }
 
 // findSync returns the offset of the first run of n whole packets in b: n
