@@ -1,12 +1,14 @@
 # m314dl: fast HLS and DASH downloader CLI
 
-[![Downloads](https://img.shields.io/github/downloads/m314dev/m314dl/total?color=ec92e5)](https://github.com/m314dev/m314dl/releases)
-[![Go version](https://img.shields.io/github/go-mod/go-version/m314dev/m314dl?color=ec92e5)](go.mod)
-[![License: MIT](https://img.shields.io/github/license/m314dev/m314dl?color=ec92e5)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/m314dev/m314dl?style=flat&color=ec92e5)](https://github.com/m314dev/m314dl/stargazers)
-[![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-ec92e5)](#install)
-
 <p align="center"><img src="docs/m314dl.png" width="440" alt="m314dl, an HLS and DASH downloader with CENC and cbcs decryption"></p>
+
+<p align="center">
+  <a href="https://github.com/m314dev/m314dl/releases"><img src="https://img.shields.io/github/downloads/m314dev/m314dl/total?color=ec92e5" alt="Downloads"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/m314dev/m314dl?color=ec92e5" alt="Go version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/m314dev/m314dl?color=ec92e5" alt="License: MIT"></a>
+  <a href="https://github.com/m314dev/m314dl/stargazers"><img src="https://img.shields.io/github/stars/m314dev/m314dl?style=flat&amp;color=ec92e5" alt="Stars"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-ec92e5" alt="Platforms"></a>
+</p>
 
 <p align="center"><img src="docs/banner.svg" width="100%" alt="m314dl: a command-line HLS and DASH downloader that downloads, decrypts and muxes a stream in one pass. One Go binary, no mp4decrypt. HLS, DASH and Smooth Streaming; CENC and cbcs decrypted in flight; live recording; restream as HLS, TS or DASH."></p>
 
