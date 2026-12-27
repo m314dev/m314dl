@@ -6,6 +6,8 @@
 [![Stars](https://img.shields.io/github/stars/m314dev/m314dl?style=flat)](https://github.com/m314dev/m314dl/stargazers)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-5c7cfa)](#install)
 
+<p align="center"><img src="docs/m314dl.png" width="100%" alt="m314dl, an HLS and DASH downloader with CENC and cbcs decryption"></p>
+
 <p align="center"><img src="docs/banner.svg" width="100%" alt="m314dl: a command-line HLS and DASH downloader that downloads, decrypts and muxes a stream in one pass. One Go binary, no mp4decrypt. HLS, DASH and Smooth Streaming; CENC and cbcs decrypted in flight; live recording; restream as HLS, TS or DASH."></p>
 
 **A fast command-line HLS and DASH downloader in one Go binary.** m314dl is a
