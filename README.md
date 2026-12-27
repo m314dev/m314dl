@@ -1,6 +1,11 @@
 # m314dl: fast HLS and DASH downloader CLI
 
-<p align="center"><img src="docs/m314dl.png" width="440" alt="m314dl, an HLS and DASH downloader with CENC and cbcs decryption"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/m314dl-dark.png">
+    <img src="docs/m314dl.png" width="440" alt="m314dl, an HLS and DASH downloader with CENC and cbcs decryption">
+  </picture>
+</p>
 
 <p align="center">
   <a href="https://github.com/m314dev/m314dl/releases"><img src="https://img.shields.io/github/downloads/m314dev/m314dl/total?color=ec92e5" alt="Downloads"></a>
@@ -10,7 +15,11 @@
   <a href="#install"><img src="https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-ec92e5" alt="Platforms"></a>
 </p>
 
-<p align="center"><img src="docs/banner.svg" width="100%" alt="m314dl: a command-line HLS and DASH downloader that downloads, decrypts and muxes a stream in one pass. One Go binary, no mp4decrypt. HLS, DASH and Smooth Streaming; CENC and cbcs decrypted in flight; live recording; restream as HLS, TS or DASH."></p>
+<div align="center" markdown="1">
+
+[Install](#install) · [Quick start](#quick-start) · [Features](#what-it-does) · [Benchmarks](#benchmarks) · [FAQ](#faq) · [Documentation](docs/index.md)
+
+</div>
 
 **A fast command-line HLS and DASH downloader in one Go binary.** m314dl is a
 CLI tool that downloads `.m3u8` and `.mpd` streams, decrypts CENC and cbcs
@@ -19,28 +28,12 @@ same pass as the download (no `mp4decrypt`, no `shaka-packager` step), records
 live streams, downloads IPTV M3U lists, and can re-serve a stream as live HLS,
 MPEG-TS or DASH for other players.
 
-```sh
-m314dl -o out.mp4 https://example.com/master.m3u8            # download an HLS stream
-m314dl -key KID:KEY -o out.mp4 https://example.com/video.mpd # download and decrypt a DASH stream
-```
-
 <img src="docs/demo.svg" width="100%" alt="m314dl in a terminal downloading and decrypting a DASH stream: the selected video, audio and subtitle tracks, a progress bar filling up with the percentage, segments done, size, speed, ETA and connections, then a done line with the output size, elapsed time and average speed">
 
 If you use [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE),
 [vsd](https://github.com/clitic/vsd), `yt-dlp` or `ffmpeg` for this today,
 m314dl is a single-binary alternative. It was faster than N_m3u8DL-RE and vsd in
 every case of the [benchmark](#benchmarks) below.
-
-## Contents
-
-- [Install](#install)
-- [Quick start](#quick-start)
-- [What it does](#what-it-does)
-- [Benchmarks](#benchmarks)
-- [Responsible use](#responsible-use)
-- [FAQ](#faq)
-- [License](#license)
-- [Documentation](docs/index.md)
 
 ## Install
 
@@ -58,25 +51,20 @@ scoop install m314dl
 
 # with a Go toolchain
 go install github.com/m314dev/m314dl@latest
-```
 
-A binary you downloaded yourself updates in place with `m314dl -u`. An install
-from a package manager updates through that.
+# from a checkout of this repository
+go build -o m314dl .
+```
 
 m314dl needs `ffmpeg` to mux: on your PATH, next to the binary, or given with
-`-ffmpeg <path>`. The Docker image already has it:
+`-ffmpeg <path>`. A binary you downloaded yourself updates in place with
+`m314dl -u`. An install from a package manager updates through that.
+
+The Docker image already has ffmpeg, and files land in the current directory:
 
 ```sh
-docker run --rm -v "$PWD:/data" ghcr.io/m314dev/m314dl -o out.mp4 https://example.com/master.m3u8
-```
-
-Files land in the current directory, which is what the `-v "$PWD:/data"` mount
-does.
-
-To build from source:
-
-```sh
-go build -o m314dl .
+docker run --rm -v "$PWD:/data" ghcr.io/m314dev/m314dl \
+  -o out.mp4 https://example.com/master.m3u8
 ```
 
 ## Quick start
@@ -91,13 +79,17 @@ m314dl -key KID:KEY -o out.mp4 https://example.com/manifest.mpd
 # list streams
 m314dl -list https://example.com/manifest.mpd
 
-# pick streams: filters are regexes, colon-separated; for= picks from the matches
+# pick streams: regex filters, colon-separated; for= picks from matches
 m314dl -sv 'res=1080' -sa 'lang=^en' -ss 'lang=en|de' -o out.mkv URL
 m314dl -sv best -sa 'for=best2' URL
 
-# record a live stream for 1 hour (or Ctrl-C any time; the file is still muxed)
+# record a live stream for 1 hour; Ctrl-C any time still muxes the file
 m314dl -live-duration 1h -o show.mp4 https://example.com/live.m3u8
+```
 
+Pages, resume, a scratch disk and M3U playlists:
+
+```sh
 # scrape a page for the stream
 m314dl -o video.mp4 https://example.com/watch/12345
 
@@ -117,82 +109,34 @@ Run `m314dl -h` for all flags.
 
 ## What it does
 
-| | |
-| --- | --- |
-| Inputs | HLS (`.m3u8`, TS and fMP4), DASH (`.mpd`), Smooth Streaming (`.ism/Manifest`), plain files, IPTV M3U lists, web pages with a stream URL in them, copy-as-curl commands |
-| Decryption | CENC, cbcs, cens and cbc1 (ISO/IEC 23001-7), HLS AES-128 and SAMPLE-AES, BBTS; all in process, per segment, while downloading |
-| Live | records from the live edge or the whole DVR window, with a time limit, deduped across refreshes, and a clean stop on Ctrl-C |
-| Output | MP4, MKV or any ffmpeg container; Dolby Vision kept (`dvh1` entry and `dvcC` box); subtitles muxed in or written as SRT/VTT sidecars |
-| Resume | byte-exact resume after a clean exit or a hard kill; one temp folder per download |
-| Serving | republish a stream as live HLS, MPEG-TS or DASH; a multi-channel worker and an RPC job server for running it unattended |
-| Platforms | Linux, macOS, Windows (amd64, arm64, armv7 on Linux), Docker |
+- **Inputs:** HLS (`.m3u8`, TS and fMP4), DASH (`.mpd`), Smooth Streaming (`.ism/Manifest`), plain files, IPTV M3U lists, web pages with a stream URL in them, copy-as-curl commands
+- **Decryption:** CENC, cbcs, cens and cbc1 (ISO/IEC 23001-7), HLS AES-128 and SAMPLE-AES, BBTS; all in process, per segment, while downloading
+- **Live:** records from the live edge or the whole DVR window, with a time limit, deduped across refreshes, and a clean stop on Ctrl-C
+- **Output:** MP4, MKV or any ffmpeg container; Dolby Vision kept (`dvh1` entry and `dvcC` box); subtitles muxed in or written as SRT/VTT sidecars
+- **Resume:** byte-exact resume after a clean exit or a hard kill; one temp folder per download
+- **Serving:** republish a stream as live HLS, MPEG-TS or DASH; a multi-channel worker and an RPC job server for running it unattended
+- **Platforms:** Linux, macOS, Windows (amd64, arm64, armv7 on Linux), Docker
 
 ## Benchmarks
 
-Wall-clock time to download, decrypt and mux a 5-minute 1080p stream (about
-155 MB, 75 segments per track), served from localhost with a simulated 50 ms CDN
-round trip. Best of 11 runs on a Windows Server 2022 machine (Core i9-9900K, 8
-cores, 128 GB), all three tools at 16 threads, and every output was checked
-with ffprobe to be the full length. Lower is better. m314dl v0.3.27, vsd 0.5.0,
-N_m3u8DL-RE 0.6.0 (beta build of June 2026).
+Time to download, decrypt and mux a 5-minute 1080p stream (155 MB), served from
+localhost with a simulated 50 ms CDN round trip. Lower is better.
 
 <img src="docs/bench.svg" width="100%" alt="Grouped bar chart of the five benchmark cases: m314dl takes 0.48 to 0.53 seconds, vsd 1.07 to 1.52 seconds, N_m3u8DL-RE 0.75 to 1.92 seconds, slowest on DASH CENC">
 
-| Case | **m314dl** | vsd 0.5.0 | N_m3u8DL-RE 0.6.0 |
-| --- | --- | --- | --- |
-| HLS TS (VOD) | **0.50 s** | 1.07 s | 0.79 s |
-| HLS fMP4 (VOD) | **0.53 s** | 1.13 s | 0.75 s |
-| DASH clear (VOD) | **0.48 s** | 1.47 s | 1.08 s |
-| DASH CENC (AES-CTR) | **0.50 s** | 1.51 s | 1.92 s |
-| DASH cbcs (AES-CBC pattern) | **0.50 s** | 1.52 s | 1.44 s |
-
-m314dl finishes in about half a second whatever the packaging, 0.3 s ahead
-of N_m3u8DL-RE on clear content and 1 to 1.4 s ahead on encrypted DASH. The
-download itself takes 0.3 s on this corpus, 75 segments at 16 in flight over
-a 50 ms round trip, and that is close to the floor the latency sets. What the
-rest of the time goes to is where the tools differ. m314dl muxes while it
-downloads: ffmpeg starts first and takes the tracks over loopback as the
-segments commit, so when the last one lands the file is written up to it and
-only the trailer is left. It downloads the video and audio tracks at the same
-time, decrypts each segment in memory as it arrives, and fetches the init
-segment alongside the first media segments. N_m3u8DL-RE runs `mp4decrypt`
-over the merged file afterwards (see
-[How decryption works](docs/index.md#how-decryption-works)) and pays 0.9 s for it on CENC
-and 0.4 s on cbcs.
+m314dl finishes in about half a second whatever the packaging, 0.3 s ahead of
+N_m3u8DL-RE on clear content and 1 to 1.4 s ahead on encrypted DASH.
 
 The same three tools on a real stream over the Internet, the public Mux test
 stream (Big Buck Bunny, 10 minutes, 1080p, 466 MB) on a 1 Gbit/s server line:
 
 <img src="docs/bench-public.svg" width="100%" alt="Bar chart of one case: m314dl 4.83 seconds, vsd 6.82 seconds, N_m3u8DL-RE 5.74 seconds">
 
-| Case | **m314dl** | vsd 0.5.0 | N_m3u8DL-RE 0.6.0 |
-|---|---|---|---|
-| Public HLS TS, 1080p, 10 min | **4.83 s** | 6.82 s | 5.74 s |
-
-Here the CDN sets the pace and every tool is bound by the network for most of
-its run; m314dl's output is already written when the last byte arrives. That
-is the point of the local server above: on a real line the numbers mostly
-measure the connection, and what the tools differ in is how well they hide
-per-request latency, which the 50 ms round trip makes visible.
-
-m314dl keeps 16 requests in flight by default and holds that, like
-`--thread-count`, backing off only under real rate limiting and then climbing
-straight back. `-t N` sets another count; `-t 0` lets it tune the number to
-the network instead (AIMD, 4 to 64).
-
-The corpus generator, the throttling server and the exact commands are in
-[`bench/`](bench/). Run them on your own hardware rather than trusting a table
+The numbers as tables, the setup and where the time goes are in
+[Benchmarks in detail](docs/index.md#benchmarks-in-detail). The corpus
+generator, the throttling server and the exact commands are in
+[`bench/`](bench/). Run them on your own hardware rather than trusting a chart
 in someone's README.
-
-Decryption alone runs at about 1.7 GB/s (CTR) and 2.0 GB/s (CBC) on one thread
-(`go test -bench . ./internal/mp4/`), far above typical network bandwidth, and
-every worker thread decrypts in parallel, so the network is the only bottleneck.
-The parse and manifest-render benchmarks sit next to it:
-
-```sh
-go test ./internal/dash/ ./internal/hls/ ./internal/restream/ -run=^$ -bench=. -benchmem
-M314_FIXTURES="$PWD/bench/fixtures" go test ./internal/mp4/ ./internal/engine/ -run=^$ -bench=.
-```
 
 ## Documentation
 
@@ -205,6 +149,7 @@ The rest lives on the [documentation page](docs/index.md):
 - [Serving a live stream](docs/index.md#serving-a-live-stream) as HLS, MPEG-TS or DASH
 - [Worker mode](docs/index.md#worker-mode)
 - [RPC server](docs/index.md#rpc-server)
+- [Benchmarks in detail](docs/index.md#benchmarks-in-detail)
 
 ## Responsible use
 

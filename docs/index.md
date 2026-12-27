@@ -18,6 +18,7 @@ the quick start, the benchmarks and the FAQ; this page has everything else.
 - [Serving a live stream](#serving-a-live-stream)
 - [Worker mode](#worker-mode)
 - [RPC server](#rpc-server)
+- [Benchmarks in detail](#benchmarks-in-detail)
 - [Tests](#tests)
 
 ## Why I built it
@@ -648,6 +649,72 @@ It's meant to run unattended for weeks:
   (`Pdeathsig`), so a crash never leaves orphaned downloads.
 - Request bodies are size-limited, reading headers has a timeout, and the secret
   is compared in constant time.
+
+## Benchmarks in detail
+
+The [README](../README.md#benchmarks) has the charts. These are the numbers
+behind them, the setup and where the time goes.
+
+Wall-clock time to download, decrypt and mux a 5-minute 1080p stream (about
+155 MB, 75 segments per track), served from localhost with a simulated 50 ms CDN
+round trip. Best of 11 runs on a Windows Server 2022 machine (Core i9-9900K, 8
+cores, 128 GB), all three tools at 16 threads, and every output was checked
+with ffprobe to be the full length. Lower is better. m314dl v0.3.27, vsd 0.5.0,
+N_m3u8DL-RE 0.6.0 (beta build of June 2026).
+
+| Case | **m314dl** | vsd 0.5.0 | N_m3u8DL-RE 0.6.0 |
+| --- | --- | --- | --- |
+| HLS TS (VOD) | **0.50 s** | 1.07 s | 0.79 s |
+| HLS fMP4 (VOD) | **0.53 s** | 1.13 s | 0.75 s |
+| DASH clear (VOD) | **0.48 s** | 1.47 s | 1.08 s |
+| DASH CENC (AES-CTR) | **0.50 s** | 1.51 s | 1.92 s |
+| DASH cbcs (AES-CBC pattern) | **0.50 s** | 1.52 s | 1.44 s |
+
+m314dl finishes in about half a second whatever the packaging, 0.3 s ahead
+of N_m3u8DL-RE on clear content and 1 to 1.4 s ahead on encrypted DASH. The
+download itself takes 0.3 s on this corpus, 75 segments at 16 in flight over
+a 50 ms round trip, and that is close to the floor the latency sets. What the
+rest of the time goes to is where the tools differ. m314dl muxes while it
+downloads: ffmpeg starts first and takes the tracks over loopback as the
+segments commit, so when the last one lands the file is written up to it and
+only the trailer is left. It downloads the video and audio tracks at the same
+time, decrypts each segment in memory as it arrives, and fetches the init
+segment alongside the first media segments. N_m3u8DL-RE runs `mp4decrypt`
+over the merged file afterwards (see
+[How decryption works](#how-decryption-works)) and pays 0.9 s for it on CENC
+and 0.4 s on cbcs.
+
+The same three tools on a real stream over the Internet, the public Mux test
+stream (Big Buck Bunny, 10 minutes, 1080p, 466 MB) on a 1 Gbit/s server line:
+
+| Case | **m314dl** | vsd 0.5.0 | N_m3u8DL-RE 0.6.0 |
+|---|---|---|---|
+| Public HLS TS, 1080p, 10 min | **4.83 s** | 6.82 s | 5.74 s |
+
+Here the CDN sets the pace and every tool is bound by the network for most of
+its run; m314dl's output is already written when the last byte arrives. That
+is the point of the local server above: on a real line the numbers mostly
+measure the connection, and what the tools differ in is how well they hide
+per-request latency, which the 50 ms round trip makes visible.
+
+m314dl keeps 16 requests in flight by default and holds that, like
+`--thread-count`, backing off only under real rate limiting and then climbing
+straight back. `-t N` sets another count; `-t 0` lets it tune the number to
+the network instead (AIMD, 4 to 64).
+
+The corpus generator, the throttling server and the exact commands are in
+[`bench/`](../bench/). Run them on your own hardware rather than trusting a table
+in someone's README.
+
+Decryption alone runs at about 1.7 GB/s (CTR) and 2.0 GB/s (CBC) on one thread
+(`go test -bench . ./internal/mp4/`), far above typical network bandwidth, and
+every worker thread decrypts in parallel, so the network is the only bottleneck.
+The parse and manifest-render benchmarks sit next to it:
+
+```sh
+go test ./internal/dash/ ./internal/hls/ ./internal/restream/ -run=^$ -bench=. -benchmem
+M314_FIXTURES="$PWD/bench/fixtures" go test ./internal/mp4/ ./internal/engine/ -run=^$ -bench=.
+```
 
 ## Tests
 
