@@ -92,6 +92,7 @@ type options struct {
 	progressInterval time.Duration
 	keys             multiFlag
 	bbtsKey          string
+	iv               string
 	rpc              string
 	rpcSecret        string
 	rpcMaxJobs       int
@@ -238,6 +239,7 @@ func run() error {
 	flag.BoolVar(&o.noColor, "no-color", false, "plain output without ANSI colors (also NO_COLOR=1); colors are only used on a terminal anyway")
 	flag.Var(&o.keys, "key", "CENC content key 'KID:KEY' (hex; KID dashes optional) or bare 'KEY' (repeatable). Enables native in-process DRM decryption — no mp4decrypt needed")
 	flag.StringVar(&o.bbtsKey, "bbts-key", "", "16-byte AES key (32 hex) for BBTS-encrypted MPEG-TS segments; the per-segment IV is read from the stream's SDT")
+	flag.StringVar(&o.iv, "iv", "", "IV (32 hex) for HLS AES-128 and SAMPLE-AES segments, used in place of the playlist's; for a stream whose IV comes with the license")
 	flag.StringVar(&o.subFormat, "sub-format", "srt", "subtitle output: srt or vtt")
 	flag.BoolVar(&o.subExternal, "sub-external", false, "write subtitles as sidecar files next to the output instead of muxing them in")
 	flag.Var(&o.subImport, "sub-import", "subtitle file to mux in as a track, 'PATH' or 'PATH:lang=ar' (repeatable; the first becomes the default subtitle)")
@@ -388,6 +390,14 @@ func run() error {
 		if err != nil || len(bbtsKey) != 16 {
 			return fmt.Errorf("bad -bbts-key: must be 32 hex chars (16 bytes)")
 		}
+	}
+
+	if o.iv != "" {
+		iv, err := hex.DecodeString(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(o.iv)), "0x"))
+		if err != nil || len(iv) != 16 {
+			return fmt.Errorf("bad -iv: must be 32 hex chars (16 bytes)")
+		}
+		hls.KeyIV = iv
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

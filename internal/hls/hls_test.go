@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/m314dev/m314dl/internal/manifest"
@@ -154,6 +155,32 @@ s1.ts
 	}
 	if st.Segments[0].Key.Method != manifest.EncSampleAES {
 		t.Fatalf("want SAMPLE-AES, got %v", st.Segments[0].Key.Method)
+	}
+}
+
+// -iv replaces the IV of every key: the one a playlist leaves out, and the one
+// it gives.
+func TestKeyIVOverride(t *testing.T) {
+	KeyIV = bytes.Repeat([]byte{0xab}, 16)
+	defer func() { KeyIV = nil }()
+	pl := `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://foo",KEYFORMAT="com.apple.streamingkeydelivery"
+#EXTINF:6,
+s1.ts
+#EXT-X-KEY:METHOD=AES-128,URI="k.bin",IV=0x00000000000000000000000000000001
+#EXTINF:6,
+s2.ts
+#EXT-X-ENDLIST
+`
+	st := &manifest.Stream{}
+	if err := ParseMedia([]byte(pl), "https://ex.com/a.m3u8", st); err != nil {
+		t.Fatal(err)
+	}
+	for i, seg := range st.Segments {
+		if !bytes.Equal(seg.Key.IV, KeyIV) {
+			t.Fatalf("segment %d: IV %x, want %x", i, seg.Key.IV, KeyIV)
+		}
 	}
 }
 

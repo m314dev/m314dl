@@ -271,6 +271,13 @@ func ParseMedia(body []byte, baseURL string, st *manifest.Stream) error {
 	return nil
 }
 
+// KeyIV is the IV the user gave with -iv. When set it replaces the IV of every
+// EXT-X-KEY, for a stream whose IV comes with the license and not in the
+// playlist.
+// ponytail: one IV for the whole process. Move it into the engine config if a
+// restream ever needs a different IV for each channel.
+var KeyIV []byte
+
 func parseKey(attrs, baseURL string) (*manifest.Key, error) {
 	a := parseAttrs(attrs)
 	method := a["METHOD"]
@@ -310,6 +317,9 @@ func parseKey(attrs, baseURL string) (*manifest.Key, error) {
 
 	if strings.HasPrefix(a["URI"], "skd://") {
 		applySKD(k, a["URI"][len("skd://"):])
+	}
+	if KeyIV != nil {
+		k.IV = KeyIV
 	}
 	return k, nil
 }

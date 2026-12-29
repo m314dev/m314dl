@@ -94,6 +94,16 @@ TLS verification is on by default. Only an explicit `-insecure` turns it off.
 memory, with output identical to the reference tools. HLS SAMPLE-AES (AAC and
 H.264) works too when you supply the key.
 
+Some HLS streams leave the IV out of the playlist and hand it over with the
+key. Pass it with `-iv`, and it is used for every AES-128 and SAMPLE-AES
+segment in place of whatever the playlist says:
+
+```sh
+m314dl -key 0123456789abcdef0123456789abcdef \
+       -iv 00112233445566778899aabbccddeeff \
+       -o out.mp4 https://example.com/master.m3u8
+```
+
 ### Download engine
 
 - VOD and live share one pipeline: a feeder, a worker pool and an ordered
