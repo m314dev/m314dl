@@ -228,15 +228,17 @@ func Parse(body []byte, mpdURL string) (*manifest.Master, error) {
 				if live {
 					refresh := parseISODuration(doc.MinimumUpdatePeriod)
 					if refresh <= 0 {
-						// PT0S or absent: the MPD may change at any time, so
-						// poll once per segment. Half the DVR window was the
-						// old fallback, and on a four hour window that meant
-						// one refresh every two hours with the live edge
-						// frozen in between.
+						// PT0S or absent: the MPD may change at any time.
 						refresh = math.Max(tsbd/2, 2)
-						if n := len(segs); n > 0 && segs[n-1].Duration > 0 {
-							refresh = math.Min(refresh, math.Max(segs[n-1].Duration, 2))
-						}
+					}
+					// Never wait longer than one segment. Half the DVR window
+					// was the old fallback, and on a four hour window that
+					// meant one refresh every two hours with the live edge
+					// frozen in between. A declared period can be as wrong: a
+					// source that publishes a segment every 4 s and says 32 s
+					// hands over eight segments at once and then nothing.
+					if n := len(segs); n > 0 && segs[n-1].Duration > 0 {
+						refresh = math.Min(refresh, math.Max(segs[n-1].Duration, 2))
 					}
 					st.Refresh = time.Duration(refresh * float64(time.Second))
 				}

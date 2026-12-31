@@ -526,6 +526,31 @@ func TestLiveZeroUpdatePeriodPollsPerSegment(t *testing.T) {
 	}
 }
 
+// A source that publishes a segment every 4 s yet declares a 32 s update period
+// is still polled once per segment. A period shorter than a segment is kept.
+func TestLiveLongUpdatePeriodPollsPerSegment(t *testing.T) {
+	mpd := `<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT32S" timeShiftBufferDepth="PT32S">
+ <Period id="p0" start="PT0S">
+  <AdaptationSet mimeType="video/mp4">
+   <SegmentTemplate initialization="$RepresentationID$_init.mp4" media="$RepresentationID$_t$Time$.m4s" timescale="90000">
+    <SegmentTimeline><S t="161474528740304" d="360000" r="7"/></SegmentTimeline>
+   </SegmentTemplate>
+   <Representation id="V0" bandwidth="5233000" codecs="avc1.640028" width="1920" height="1080"/>
+  </AdaptationSet>
+ </Period>
+</MPD>`
+	for period, want := range map[string]time.Duration{"PT32S": 4 * time.Second, "PT2S": 2 * time.Second} {
+		m, err := Parse([]byte(strings.Replace(mpd, `minimumUpdatePeriod="PT32S"`, `minimumUpdatePeriod="`+period+`"`, 1)), "https://ex.com/ch/x/dash.mpd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := m.Streams[0].Refresh; got != want {
+			t.Fatalf("minimumUpdatePeriod %s: Refresh = %s, want %s", period, got, want)
+		}
+	}
+}
+
 // A subtitle track's title comes from <Label>, never from the Representation
 // id. Some services use a GUID there and it must not become the track name.
 func TestSubtitleLabelNotID(t *testing.T) {
